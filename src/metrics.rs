@@ -76,6 +76,7 @@ pub struct Metrics {
     upstream_failures: AtomicU64,
     probes: [AtomicU64; 3],
     rerouted_answers: AtomicU64,
+    substituted_answers: AtomicU64,
     filtered_answers: AtomicU64,
     forwarded: [AtomicU64; 2],
     forward_rejected: AtomicU64,
@@ -94,6 +95,7 @@ impl Metrics {
             upstream_failures: AtomicU64::new(0),
             probes: [const { AtomicU64::new(0) }; 3],
             rerouted_answers: AtomicU64::new(0),
+            substituted_answers: AtomicU64::new(0),
             filtered_answers: AtomicU64::new(0),
             forwarded: [const { AtomicU64::new(0) }; 2],
             forward_rejected: AtomicU64::new(0),
@@ -121,6 +123,10 @@ impl Metrics {
 
     pub fn answer_rerouted(&self) {
         self.rerouted_answers.fetch_add(1, Relaxed);
+    }
+
+    pub fn answer_substituted(&self) {
+        self.substituted_answers.fetch_add(1, Relaxed);
     }
 
     pub fn answer_filtered(&self) {
@@ -242,6 +248,13 @@ impl Metrics {
         );
         simple(
             o,
+            "dienes_substituted_answers_total",
+            "counter",
+            "A answers whose blocked addresses were replaced by their range's substitute.",
+            self.substituted_answers.load(Relaxed),
+        );
+        simple(
+            o,
             "dienes_filtered_answers_total",
             "counter",
             "A answers with blocked addresses removed.",
@@ -302,7 +315,7 @@ impl Metrics {
             o,
             "dienes_feed_status",
             "gauge",
-            "Block feed: 0 unknown or unset, 1 no active block, 2 block active.",
+            "IP block feeds: 0 unknown or unset, 1 no active block, 2 block active.",
             self.feed_status.load(Relaxed),
         );
         out

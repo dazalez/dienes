@@ -16,7 +16,9 @@ dienes is a DNS server that:
 
 1. Resolves through public resolvers over DoH (it never uses the ISP's DNS).
 2. Checks whether the resolved IPs are blocked from the ISP connection.
-3. If they are, answers with **its own IP** instead of the real one.
+3. If they are, answers with **its own IP** instead of the real one, or with a reachable **substitute** address
+   configured for their range: anycast CDNs such as Cloudflare serve any of their sites on any of their addresses, so
+   another of them may not be blocked.
 4. Clients then connect to dienes on 80/443; a built-in **SNI/Host forwarder** reads the domain from the connection and
    forwards it, without decrypting it, through an **HTTP `CONNECT` proxy** whose exit is not blocked (for example
    [gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on` connected to a VPN).
@@ -137,6 +139,9 @@ Status: ✅ implemented · ⏳ pending.
 - *Serve-stale* (RFC 8767): if the upstream fails, the last known answer is served with a short TTL.
 - With rerouting enabled, A/AAAA/HTTPS/SVCB answers are also kept as the upstream sent them, for their real TTL, so the
   policy can be applied again after the shorter served TTL expires without asking the upstream.
+- Those answers remember the domain-feed epoch they were decided under. When a domain feed may list new names (its
+  content changed, or it is up to date again), they count as expired and the policy is applied again, usually to the
+  kept upstream answer; answers without candidates would otherwise keep their real IPs for their full TTL.
 
 ### [3] DoH upstream ✅
 - Several DoH resolvers (RFC 8484) raced in parallel; the first valid response wins. SERVFAIL/REFUSED are only used
@@ -146,13 +151,18 @@ Status: ✅ implemented · ⏳ pending.
 - Replaces the upstream EDNS record (often padded over DoH) with a clean one.
 
 ### [4] Hybrid detector
-- **4a Candidate ranges** ✅: IPv4 prefixes of the affected CDNs (Cloudflare's published ranges by default;
-  configurable), plus every IP listed by the feed. Other IPs pass straight through at no cost.
-- **4b Block feed** ✅ (optional, `[feed] urls`): one or more plain-text lists of currently blocked IPs or CIDR
-  ranges, one per line, refreshed in parallel every `refresh_secs` (60 s) with conditional requests (ETag /
-  Last-Modified). The lists are combined: an IP listed by any of them counts as blocked without probing, and any
-  non-empty list means a block is active. A list not refreshed within `max_age_secs` (10 min) is ignored on its own;
-  with none up to date, dienes behaves as if no feed were configured. For the LaLiga blocks, [hayahora.futbol](https://hayahora.futbol)
+- **4a Candidates** ✅: IPv4 prefixes of the affected CDNs (`candidate_ranges`, Cloudflare's published ranges by
+  default), plus every IP listed by an IP feed, plus every IP of a name in `domains`. A name covers its subdomains and
+  matches the queried name or any CNAME target of the answer. Other IPs pass straight through at no cost. Each range
+  may name a `substitute` address (see [5]); for an IP in several ranges, the most specific one counts.
+- **4b Block feeds** ✅ (optional, `[[reroute.feeds]]`): plain-text lists, one entry per line, each with a declared
+  `type`, refreshed in parallel every `feed_refresh_secs` (60 s) with conditional requests (ETag / Last-Modified). A
+  list not refreshed within `feed_max_age_secs` (10 min) is ignored on its own.
+  - `ips`: addresses or CIDR ranges. An IP listed by any of them counts as blocked without probing, and any non-empty
+    list means a block is active. With no IP list up to date, dienes behaves as if no feed were configured.
+  - `domains`: names, each covering its subdomains. A listed name is rerouted through the proxy without probing,
+    since its block may not be by IP (e.g. by SNI). These lists never signal an active block: they are usually
+    permanent, and would otherwise force synchronous probes for every candidate. For the LaLiga blocks, [hayahora.futbol](https://hayahora.futbol)
   publishes `estado/blocked-<isp>.txt` (`digi`, `movistar`, `orange`, `vodafone`) and `estado/blocked-any.txt`; the
   per-ISP list is more precise, since the «any» list also holds IPs your ISP does not block.
 - **4c Probe** ✅: TCP connection to `IP:443` from the ISP connection. The query waits at most `probe_budget_ms`
@@ -174,10 +184,12 @@ For each IP in an A response:
 | Not a candidate | Real IP | 0 |
 | Listed by the feed | Blocked | 0 |
 | Cached verdict | Apply it | 0 |
-| Unknown candidate, feed says no block is active | Real IP now, probe in the background | 0 |
-| Unknown candidate, block active or no usable feed | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+| Unknown candidate from a range, feed says no block is active | Real IP now, probe in the background | 0 |
+| Unknown candidate from a range, block active or no usable feed | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+| Unknown IP of a name in `domains` | Synchronous probe within budget, whatever the feed says: such names are configured because they are blocked outside the feed's blocks | As above |
 
-Only `blocked` IPs are acted on; `reachable` and `down` ones are kept.
+Only `blocked` IPs are acted on; `reachable` and `down` ones are kept. A name listed by a domain feed skips this
+table: all its IPs count as blocked.
 
 Per response:
 - Any answer holding candidate IPs is cached and served with a TTL of at most `answer_ttl` (60 s), so decisions are
@@ -185,8 +197,12 @@ Per response:
 - Some IPs OK → return **only the OK ones** (no proxy). Names are rewritten uncompressed so that dropping records never
   breaks compression pointers; responses with record types that could hold other compressed names are left as they
   are.
-- All blocked → return `redirect_ip` and record the domain in the route table [6].
-- Rerouted domains: **AAAA → NODATA**; **HTTPS/SVCB (types 65/64) → NODATA** (avoids `ipv4hint`/`ipv6hint` and ECH).
+- All blocked, and some of their ranges have a substitute → the substitutes are probed like any IP (synchronously
+  within the budget) and the reachable ones are returned, with TTL `answer_ttl`. No proxy and no route are involved,
+  so this works with the proxy down too. Not for names listed by a domain feed, whose block may not be by IP.
+- All blocked otherwise, or no reachable substitute → return `redirect_ip` and record the domain in the route table
+  [6].
+- Rerouted or substituted domains: **AAAA → NODATA**; **HTTPS/SVCB (types 65/64) → NODATA** (avoids `ipv4hint`/`ipv6hint` and ECH).
   These queries are resolved together with the A record of the same name and follow its decision, so the order in
   which a browser sends them does not matter.
 - Rerouting is disabled while `redirect_ip` is unset: no probes, answers pass untouched.
@@ -216,19 +232,20 @@ Per response:
   - `dienes_dns_queries_total{transport,path}` and the `dienes_dns_duration_seconds{path}` histogram, with `path` one
     of `cache`, `resolved`, `stale`, `failed`, `local`;
   - `dienes_upstream_failures_total`, `dienes_probes_total{verdict}`, `dienes_rerouted_answers_total`,
-    `dienes_filtered_answers_total`;
+    `dienes_substituted_answers_total`, `dienes_filtered_answers_total`;
   - `dienes_forwarded_connections_total{protocol}`, `dienes_forwarded_connections_active`,
     `dienes_forward_rejected_total`, `dienes_forwarded_bytes_total{direction}`;
-  - `dienes_proxy_healthy` and `dienes_feed_status` (0 unknown, 1 no active block, 2 block active).
+  - `dienes_proxy_healthy` and `dienes_feed_status` (IP feeds: 0 unknown, 1 no active block, 2 block active).
 - `/healthz`: alive. `/readyz`: serving DNS; it does **not** depend on the proxy.
 - Structured logs; queries are not logged by default.
 
 ## Configuration
 
 A TOML file (`--config PATH` or the `DIENES_CONFIG` variable); every field has a default. See
-[`config.example.toml`](../config.example.toml). Proxy credentials are read from `DIENES_PROXY_USERNAME` and
-`DIENES_PROXY_PASSWORD`, never from the file. Setting `reroute.redirect_ip` without `forwarder.proxy` is a startup
-error.
+[`config.example.toml`](../config.example.toml). Block feeds are `[[reroute.feeds]]` entries with a `url` and a
+`type` (`ips` or `domains`); the `[feed]` section of versions before 0.2.0 is rejected. Proxy credentials are read
+from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`, never from the file. Setting `reroute.redirect_ip` without
+`forwarder.proxy` is a startup error.
 
 ## Stack
 
@@ -264,7 +281,13 @@ To reduce the last item: a WireGuard VPN and a nearby exit server.
 - Single instance: state (caches, route table) lives in process memory.
 - The block feed may go down or change format; probing keeps working without it.
 - Outside an active block, the first query for an IP blocked by the ISP but missing from the feed gets the real IP;
-  its background probe fixes the following queries.
+  its background probe fixes the following queries. Names in `domains` are always probed synchronously instead.
+- A blocked IP that is neither in a candidate range nor in a feed, for a name not in `domains` nor in a domain feed,
+  is never probed: its clients keep failing.
+- A probe only checks that TCP connects. A substitute that accepts connections but does not serve the site (e.g. an
+  address outside the CDN's shared network) is not detected: check it beforehand.
+- With a DNS server in front, a name added to a domain feed keeps its real IPs there until that server's copy
+  expires, up to the answer's full TTL: dienes can only refresh its own cache.
 
 ## Pending
 

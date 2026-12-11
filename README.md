@@ -3,8 +3,9 @@
 A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
 (a VPN, a VPS…), without touching your router or configuring each device.
 
-> **Status:** early but functional. Resolution, block detection (probes and an optional public feed), rerouting
-> through the proxy, metrics and packaging are in place. See the [roadmap](#roadmap).
+> **Status:** early but functional. Resolution, block detection (probes, configured domains and optional public
+> feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics and packaging are in
+> place. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -19,6 +20,7 @@ Changing your DNS does not help: Cloudflare or Quad9 return the correct IP, but 
 client ──DNS──> dienes ──DoH──> Cloudflare / Quad9
                   │
                   ├─ reachable IP → answers the real IP (no overhead)
+                  ├─ blocked IP with a substitute → answers the substitute (e.g. another CDN address)
                   └─ blocked IP   → answers dienes' own IP
                                        │
 client ──TLS :443──> dienes (reads SNI) ──CONNECT──> HTTP proxy ──> VPN ──> website
@@ -26,7 +28,8 @@ client ──TLS :443──> dienes (reads SNI) ──CONNECT──> HTTP proxy 
 
 1. dienes resolves over DoH (it never uses the ISP's DNS) and checks whether the resulting IPs are blocked from your
    connection.
-2. If they are, it answers with its own IP.
+2. If they are, it answers with its own IP, or with a reachable substitute address configured for their range
+   (CDNs such as Cloudflare serve any of their sites on any of their addresses).
 3. The client connects to dienes, which reads the domain from the TLS handshake (SNI) or the `Host` header and
    forwards the connection, **without decrypting it**, through an HTTP `CONNECT` proxy with an unblocked exit (for
    example [gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on`).
@@ -79,7 +82,7 @@ With `[metrics]` enabled (the default), port 9153 serves:
 
 | Path | Content |
 |---|---|
-| `/metrics` | Prometheus metrics: DNS queries and latency by path (cache, resolved, stale, failed, local), upstream failures, probe verdicts, rerouted and filtered answers, tunnels, bytes, proxy health and feed status |
+| `/metrics` | Prometheus metrics: DNS queries and latency by path (cache, resolved, stale, failed, local), upstream failures, probe verdicts, rerouted, substituted and filtered answers, tunnels, bytes, proxy health and feed status |
 | `/healthz` | `200` while the process is alive |
 | `/readyz` | `200` once DNS is being served; it does not depend on the proxy |
 
@@ -93,10 +96,13 @@ default value:
 | `[server]` | Listen address, UDP readers, TCP idle timeout |
 | `[upstream]` | DoH resolvers (URL + bootstrap IPs) and timeouts |
 | `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
-| `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default), probing and TTLs |
+| `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default, each with an optional substitute address), domains whose IPs are always candidates, probing, TTLs, and block feeds (`[[reroute.feeds]]`: URL and `type`, `ips` or `domains`) |
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
-| `[feed]` | Optional URLs of public lists of currently blocked IPs (combined), refresh rate and maximum age |
 | `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
+
+Since 0.2.0 the block feeds live in `[[reroute.feeds]]` with a declared `type`, and the old `[feed]` section is
+rejected: move each URL of `[feed] urls` to its own `[[reroute.feeds]]` with `type = "ips"`, and `refresh_secs`,
+`timeout_ms` and `max_age_secs` to `[reroute]` as `feed_refresh_secs`, `feed_timeout_ms` and `feed_max_age_secs`.
 
 To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `forwarder.proxy`. Proxy credentials,
 if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables.
@@ -123,6 +129,9 @@ Each step is delivered working and tested before the next one starts.
    waits for a probe. A control probe through the proxy tells «blocked by the ISP» from «server down».
 5. [x] **Observability and packaging:** Prometheus metrics, `/healthz` and `/readyz`, a minimal non-root container
    image, and deployment examples for Docker Compose (next to gluetun) and Kubernetes.
+6. [x] **Domains and substitutes:** configured domains whose IPs are always probed, whatever their range; feeds of
+   blocked domains, always rerouted; and an optional substitute address per candidate range, answered instead of
+   rerouting through the proxy.
 
 Smaller pending items:
 

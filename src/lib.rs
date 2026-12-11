@@ -5,6 +5,7 @@ pub mod admin;
 pub mod cache;
 pub mod config;
 pub mod detector;
+pub mod domains;
 pub mod feed;
 pub mod forwarder;
 pub mod metrics;
@@ -43,7 +44,7 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
         None => (None, None, None),
         Some(redirect_ip) => {
             let proxy = Arc::new(Proxy::from_config(&cfg.forwarder)?);
-            let feed = Feed::new(&cfg.feed)?.map(Arc::new);
+            let feed = Feed::new(&cfg.reroute)?.map(Arc::new);
             let routes = Arc::new(RouteTable::new(Duration::from_secs(
                 cfg.reroute.route_ttl_secs,
             )));

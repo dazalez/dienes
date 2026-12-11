@@ -23,6 +23,8 @@ pub struct Entry {
     /// Cache lifetime (0 = not cacheable).
     ttl: Duration,
     applied: Applied,
+    /// Domain-feed epoch the policy decided this answer under, if it applies to its type.
+    epoch: Option<u64>,
 }
 
 impl Entry {
@@ -53,7 +55,19 @@ impl Entry {
             stored_at: now,
             ttl: Duration::from_secs(ttl.into()),
             applied,
+            epoch: None,
         })
+    }
+
+    pub fn with_epoch(self, epoch: u64) -> Self {
+        Self {
+            epoch: Some(epoch),
+            ..self
+        }
+    }
+
+    pub fn epoch(&self) -> Option<u64> {
+        self.epoch
     }
 
     pub fn cacheable(&self) -> bool {
@@ -324,7 +338,7 @@ mod tests {
         let t0 = Instant::now();
         let raw = a_response("example.com", &[[1, 2, 3, 4]], 300);
         let applied = Applied {
-            rerouted: false,
+            replaced: false,
             ttl_cap: Some(60),
         };
         let key = key_of("example.com");

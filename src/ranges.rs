@@ -55,6 +55,37 @@ impl Ranges {
     }
 }
 
+/// Prefixes mapped to a value; for an IP in several of them, the most specific one wins.
+#[derive(Debug, Default)]
+pub struct PrefixMap<T> {
+    /// Sorted from the narrowest prefix to the widest.
+    entries: Vec<(u32, u32, T)>,
+}
+
+impl<T> PrefixMap<T> {
+    pub fn parse<S: AsRef<str>>(entries: impl IntoIterator<Item = (S, T)>) -> Result<Self> {
+        let mut entries = entries
+            .into_iter()
+            .map(|(cidr, value)| {
+                let cidr = cidr.as_ref();
+                let (start, end) =
+                    parse_cidr(cidr).with_context(|| format!("invalid range {cidr:?}"))?;
+                Ok((start, end, value))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        entries.sort_by_key(|&(start, end, _)| end - start);
+        Ok(Self { entries })
+    }
+
+    pub fn get(&self, ip: Ipv4Addr) -> Option<&T> {
+        let ip = u32::from(ip);
+        self.entries
+            .iter()
+            .find(|&&(start, end, _)| (start..=end).contains(&ip))
+            .map(|(_, _, value)| value)
+    }
+}
+
 fn parse_cidr(cidr: &str) -> Result<(u32, u32)> {
     let (addr, prefix) = cidr.split_once('/').unwrap_or((cidr, "32"));
     let addr: Ipv4Addr = addr.trim().parse()?;
@@ -118,6 +149,21 @@ mod tests {
         assert!(r.contains(ip("10.1.2.3")));
         assert!(!r.contains(ip("104.16.0.2")));
         assert!(Ranges::from_lines("\n# nothing\n").0.is_empty());
+    }
+
+    #[test]
+    fn prefix_map_prefers_the_most_specific_prefix() {
+        let map = PrefixMap::parse([
+            ("10.0.0.0/8", 'a'),
+            ("10.1.0.0/16", 'b'),
+            ("0.0.0.0/0", 'c'),
+        ])
+        .unwrap();
+        assert_eq!(map.get(ip("10.1.2.3")), Some(&'b'));
+        assert_eq!(map.get(ip("10.2.0.0")), Some(&'a'));
+        assert_eq!(map.get(ip("192.0.2.1")), Some(&'c'));
+        assert!(PrefixMap::parse([("10.0.0.0/33", ())]).is_err());
+        assert!(PrefixMap::<()>::default().get(ip("10.0.0.1")).is_none());
     }
 
     #[test]

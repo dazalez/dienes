@@ -346,6 +346,21 @@ pub fn a_address(msg: &[u8], rec: &RecordInfo) -> Option<Ipv4Addr> {
     (rec.rtype == TYPE_A).then(|| Ipv4Addr::from(rdata))
 }
 
+/// Targets of the CNAME records in the answer, lowercase and without the trailing dot.
+pub fn cname_targets(msg: &[u8], info: &ResponseInfo) -> Vec<String> {
+    let mut buf = Vec::new();
+    answers(info)
+        .filter(|r| r.rtype == TYPE_CNAME)
+        .filter_map(|r| {
+            buf.clear();
+            expand_name(msg, r.rdata.start, &mut buf)?;
+            let mut name = key_name(&buf);
+            name.make_ascii_lowercase();
+            Some(name)
+        })
+        .collect()
+}
+
 fn answers(info: &ResponseInfo) -> impl Iterator<Item = &RecordInfo> {
     info.records.iter().filter(|r| r.section == Section::Answer)
 }
@@ -408,13 +423,15 @@ pub fn filter_answers(
     Some(out)
 }
 
-/// A single A record pointing at `ip`, owned by the question name.
-pub fn redirect_response(msg: &[u8], info: &ResponseInfo, ip: Ipv4Addr, ttl: u32) -> Vec<u8> {
-    let mut out = rewritten_header(msg, info, 1);
-    out.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1]);
-    out.extend_from_slice(&ttl.to_be_bytes());
-    out.extend_from_slice(&[0, 4]);
-    out.extend_from_slice(&ip.octets());
+/// One A record per address in `ips`, owned by the question name.
+pub fn a_records_response(msg: &[u8], info: &ResponseInfo, ips: &[Ipv4Addr], ttl: u32) -> Vec<u8> {
+    let mut out = rewritten_header(msg, info, ips.len() as u16);
+    for ip in ips {
+        out.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1]);
+        out.extend_from_slice(&ttl.to_be_bytes());
+        out.extend_from_slice(&[0, 4]);
+        out.extend_from_slice(&ip.octets());
+    }
     out.extend_from_slice(&OPT_RR);
     out
 }
@@ -719,10 +736,16 @@ mod tests {
         let msg = cname_response("www.example.com", "cdn.example.net", &[[1, 2, 3, 4]]);
         let info = parse_response(&msg).unwrap();
 
-        let redirect = redirect_response(&msg, &info, Ipv4Addr::new(192, 0, 2, 53), 60);
+        let ips = [Ipv4Addr::new(192, 0, 2, 53), Ipv4Addr::new(192, 0, 2, 54)];
+        let redirect = a_records_response(&msg, &info, &ips, 60);
         let r = parse_response(&redirect).unwrap();
-        assert_eq!(a_addresses(&redirect, &r), [Ipv4Addr::new(192, 0, 2, 53)]);
-        assert_eq!(r.records[0].ttl, 60);
+        assert_eq!(a_addresses(&redirect, &r), ips);
+        assert!(
+            r.records
+                .iter()
+                .filter(|r| r.rtype == TYPE_A)
+                .all(|r| r.ttl == 60)
+        );
         assert_eq!(redirect[3] & 0x20, 0);
 
         let nodata = nodata_response(&msg, &info);
@@ -730,6 +753,15 @@ mod tests {
         assert_eq!(n.rcode, RCODE_NOERROR);
         assert_eq!(n.records.len(), 1);
         assert_eq!(n.records[0].rtype, TYPE_OPT);
+    }
+
+    #[test]
+    fn reads_cname_targets() {
+        let msg = cname_response("www.example.com", "CDN.Example.NET", &[[1, 2, 3, 4]]);
+        let info = parse_response(&msg).unwrap();
+        assert_eq!(cname_targets(&msg, &info), ["cdn.example.net"]);
+        let msg = a_response("example.com", &[[1, 2, 3, 4]], 60);
+        assert!(cname_targets(&msg, &parse_response(&msg).unwrap()).is_empty());
     }
 
     #[test]

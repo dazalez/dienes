@@ -37,7 +37,12 @@ prefetch_min_ttl = 10
 # redirect_ip = "192.0.2.53"
 answer_ttl = 60
 route_ttl_secs = 600
-# Defaults to Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4/).
+# IPv4 ranges whose addresses may be blocked; other IPs are never probed. Defaults to Cloudflare's
+# published IPv4 ranges (https://www.cloudflare.com/ips-v4/). An entry may also name a substitute:
+# when every IP of an answer is blocked, a reachable substitute of their ranges is answered instead
+# of rerouting through the proxy. It suits anycast CDNs, which serve any of their sites on any of
+# their addresses:
+#   { range = "104.16.0.0/13", substitute = "192.0.2.80" }
 candidate_ranges = [
   "173.245.48.0/20",
   "103.21.244.0/22",
@@ -55,12 +60,32 @@ candidate_ranges = [
   "172.64.0.0/13",
   "131.0.72.0/22",
 ]
+# Names whose resolved IPs are always candidates, whatever their range. Each covers its
+# subdomains, and matches the queried name or any CNAME target in the answer.
+domains = []
+# domains = ["example.com"]
 probe_port = 443
 probe_budget_ms = 150
 probe_timeout_ms = 2000
 reachable_ttl_secs = 300
 blocked_ttl_secs = 300
 max_concurrent_probes = 64
+# Plain-text lists, one entry per line (`#` starts a comment), combined; see [[reroute.feeds]].
+feed_refresh_secs = 60
+feed_timeout_ms = 10000
+# A list not refreshed within this time is ignored until it is again.
+feed_max_age_secs = 600
+
+# Lists of currently blocked IPs or domains, none by default. `type` is required:
+# - "ips": addresses or CIDR ranges. Listed IPs are blocked without probing, and any non-empty
+#   list means a block is active. For the LaLiga blocks in Spain, hayahora.futbol publishes one
+#   per ISP: blocked-digi.txt, blocked-masmovil.txt, blocked-movistar.txt (also for O2, on
+#   Movistar's network), blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all.
+# - "domains": names, each covering its subdomains. Listed names are always rerouted through the
+#   proxy, without probing.
+# [[reroute.feeds]]
+# url = "https://hayahora.futbol/estado/blocked-movistar.txt"
+# type = "ips"
 
 [forwarder]
 # HTTP proxy supporting CONNECT (e.g. gluetun with HTTPPROXY=on), as "host:port". Required when
@@ -73,17 +98,6 @@ connect_timeout_ms = 5000
 max_connections = 4096
 health_interval_secs = 30
 health_target = "1.1.1.1:443"
-
-[feed]
-# Plain-text lists of currently blocked IPs (one address or CIDR range per line), combined. For the
-# LaLiga blocks in Spain, hayahora.futbol publishes one per ISP: blocked-digi.txt,
-# blocked-masmovil.txt, blocked-movistar.txt (also for O2, on Movistar's network),
-# blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all of them.
-urls = []
-# urls = ["https://hayahora.futbol/estado/blocked-movistar.txt"]
-refresh_secs = 60
-timeout_ms = 10000
-max_age_secs = 600
 
 [metrics]
 # /metrics (Prometheus), /healthz and /readyz.

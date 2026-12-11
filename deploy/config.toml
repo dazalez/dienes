@@ -4,10 +4,11 @@
 [reroute]
 redirect_ip = "192.0.2.53"
 
+[[reroute.feeds]]
+# Pick the list of your ISP; see config.example.toml.
+url = "https://hayahora.futbol/estado/blocked-any.txt"
+type = "ips"
+
 [forwarder]
 # gluetun's HTTP proxy (HTTPPROXY=on). In Kubernetes, use its Service name instead.
 proxy = "gluetun:8888"
-
-[feed]
-# Pick the list of your ISP; see config.example.toml.
-urls = ["https://hayahora.futbol/estado/blocked-any.txt"]

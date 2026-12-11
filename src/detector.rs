@@ -14,7 +14,7 @@ use crate::config::RerouteConfig;
 use crate::feed::{Feed, FeedStatus};
 use crate::metrics::METRICS;
 use crate::proxy::Proxy;
-use crate::ranges::Ranges;
+use crate::ranges::{PrefixMap, Ranges};
 use crate::singleflight::SingleFlight;
 
 /// Share of a verdict's lifetime after which a hit triggers a background re-probe.
@@ -56,6 +56,7 @@ impl Expiry<Ipv4Addr, Decision> for DecisionExpiry {
 
 pub struct Detector {
     ranges: Ranges,
+    substitutes: PrefixMap<Option<Ipv4Addr>>,
     feed: Option<Arc<Feed>>,
     proxy: Option<Arc<Proxy>>,
     decisions: Cache<Ipv4Addr, Decision>,
@@ -74,8 +75,14 @@ impl Detector {
         feed: Option<Arc<Feed>>,
         proxy: Option<Arc<Proxy>>,
     ) -> Result<Self> {
+        let cidrs: Vec<&str> = cfg.candidate_ranges.iter().map(|r| r.range()).collect();
+        let substitutes = cfg
+            .candidate_ranges
+            .iter()
+            .map(|r| (r.range(), r.substitute()));
         Ok(Self {
-            ranges: Ranges::parse(&cfg.candidate_ranges)?,
+            ranges: Ranges::parse(&cidrs)?,
+            substitutes: PrefixMap::parse(substitutes)?,
             feed,
             proxy,
             decisions: Cache::builder()
@@ -96,6 +103,11 @@ impl Detector {
         self.ranges.contains(ip) || self.listed(ip)
     }
 
+    /// The address configured to serve, in place of `ip`, the same sites as its range.
+    pub fn substitute(&self, ip: Ipv4Addr) -> Option<Ipv4Addr> {
+        self.substitutes.get(ip).copied().flatten()
+    }
+
     fn listed(&self, ip: Ipv4Addr) -> bool {
         self.feed.as_ref().is_some_and(|f| f.lists(ip))
     }
@@ -104,7 +116,12 @@ impl Detector {
         self.feed.as_ref().map_or(0, |f| f.epoch())
     }
 
-    pub async fn check_all(self: &Arc<Self>, ips: &[Ipv4Addr]) -> Vec<(Ipv4Addr, Verdict)> {
+    /// `wait`: wait for unknown IPs within the budget even outside an active block.
+    pub async fn check_all(
+        self: &Arc<Self>,
+        ips: &[Ipv4Addr],
+        wait: bool,
+    ) -> Vec<(Ipv4Addr, Verdict)> {
         let known: Option<Vec<_>> = ips.iter().map(|&ip| Some((ip, self.known(ip)?))).collect();
         if let Some(verdicts) = known {
             return verdicts;
@@ -112,18 +129,18 @@ impl Detector {
         let mut set = JoinSet::new();
         for &ip in ips {
             let this = Arc::clone(self);
-            set.spawn(async move { (ip, this.check(ip).await) });
+            set.spawn(async move { (ip, this.check(ip, wait).await) });
         }
         set.join_all().await
     }
 
-    pub async fn check(self: &Arc<Self>, ip: Ipv4Addr) -> Verdict {
+    pub async fn check(self: &Arc<Self>, ip: Ipv4Addr, wait: bool) -> Verdict {
         if let Some(verdict) = self.known(ip) {
             return verdict;
         }
         // Outside a block, answering at once matters more than catching an unlisted block on
         // the first query: the probe still runs and its verdict applies from the next one.
-        if self.feed.as_ref().map(|f| f.status()) == Some(FeedStatus::Inactive) {
+        if !wait && self.feed.as_ref().map(|f| f.status()) == Some(FeedStatus::Inactive) {
             self.spawn_probe(ip);
             return Verdict::Reachable;
         }
@@ -223,6 +240,7 @@ mod tests {
 
     use super::testutil::loopback_detector;
     use super::*;
+    use crate::config::{CandidateRange, SubstitutedRange};
     use crate::feed::testutil::FeedServer;
 
     const UP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
@@ -238,16 +256,20 @@ mod tests {
     #[tokio::test]
     async fn probes_and_caches_verdicts() {
         let (d, listener) = loopback_detector().await;
-        assert_eq!(d.check(UP).await, Verdict::Reachable);
-        assert_eq!(d.check(DOWN).await, Verdict::Blocked);
+        assert_eq!(d.check(UP, false).await, Verdict::Reachable);
+        assert_eq!(d.check(DOWN, false).await, Verdict::Blocked);
         drop(listener);
-        assert_eq!(d.check(UP).await, Verdict::Reachable, "cached verdict");
+        assert_eq!(
+            d.check(UP, false).await,
+            Verdict::Reachable,
+            "cached verdict"
+        );
     }
 
     #[tokio::test]
     async fn check_all_mixes_verdicts() {
         let (d, _l) = loopback_detector().await;
-        let mut verdicts = d.check_all(&[UP, DOWN]).await;
+        let mut verdicts = d.check_all(&[UP, DOWN], false).await;
         verdicts.sort_by_key(|(ip, _)| *ip);
         assert_eq!(
             verdicts,
@@ -265,7 +287,10 @@ mod tests {
         let d = Arc::new(Detector::new(&cfg, None, None).unwrap());
         let t = Instant::now();
         // TEST-NET-1 is never routed: the connection times out or fails, never succeeds.
-        assert_eq!(d.check(Ipv4Addr::new(192, 0, 2, 1)).await, Verdict::Blocked);
+        assert_eq!(
+            d.check(Ipv4Addr::new(192, 0, 2, 1), false).await,
+            Verdict::Blocked
+        );
         assert!(t.elapsed() < Duration::from_secs(1));
     }
 
@@ -303,7 +328,7 @@ mod tests {
             d.is_candidate(listed),
             "listed IPs are candidates outside the ranges too"
         );
-        assert_eq!(d.check(listed).await, Verdict::Blocked);
+        assert_eq!(d.check(listed, false).await, Verdict::Blocked);
         assert!(!d.probes.is_running(&listed));
         assert!(d.decisions.get(&listed).is_none());
     }
@@ -316,13 +341,13 @@ mod tests {
         let (d, _l) = detector_with(Some(feed), None).await;
 
         assert_eq!(
-            d.check(DOWN).await,
+            d.check(DOWN, false).await,
             Verdict::Reachable,
             "no waiting for the probe"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
-            d.check(DOWN).await,
+            d.check(DOWN, false).await,
             Verdict::Blocked,
             "the background verdict applies"
         );
@@ -334,7 +359,7 @@ mod tests {
         let feed = Arc::new(server.feed(600));
         feed.refresh().await.unwrap();
         let (d, listener) = detector_with(Some(feed.clone()), None).await;
-        d.check(UP).await;
+        d.check(UP, false).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(d.known(UP), Some(Verdict::Reachable));
 
@@ -343,7 +368,7 @@ mod tests {
         assert_eq!(d.known(UP), None);
         drop(listener);
         assert_eq!(
-            d.check(UP).await,
+            d.check(UP, false).await,
             Verdict::Blocked,
             "re-probed under the new state"
         );
@@ -358,16 +383,47 @@ mod tests {
         )
         .await;
         assert_eq!(
-            d.check(DOWN).await,
+            d.check(DOWN, false).await,
             Verdict::Blocked,
             "reachable through the proxy"
         );
 
         let (d, _l) = detector_with(None, Some(healthy_proxy(None).await)).await;
         assert_eq!(
-            d.check(DOWN).await,
+            d.check(DOWN, false).await,
             Verdict::Down,
             "unreachable through the proxy too"
         );
+    }
+
+    #[tokio::test]
+    async fn waiting_ignores_the_inactive_shortcut() {
+        let server = FeedServer::start("").await;
+        let feed = Arc::new(server.feed(600));
+        feed.refresh().await.unwrap();
+        let (d, _l) = detector_with(Some(feed), None).await;
+        assert_eq!(d.check(DOWN, true).await, Verdict::Blocked);
+    }
+
+    #[tokio::test]
+    async fn the_most_specific_range_gives_the_substitute() {
+        let cfg = RerouteConfig {
+            candidate_ranges: vec![
+                CandidateRange::Substituted(SubstitutedRange {
+                    range: "10.0.0.0/8".into(),
+                    substitute: Ipv4Addr::new(192, 0, 2, 80),
+                }),
+                "10.1.0.0/16".into(),
+            ],
+            ..Default::default()
+        };
+        let d = Detector::new(&cfg, None, None).unwrap();
+        assert!(d.is_candidate(Ipv4Addr::new(10, 1, 0, 1)));
+        assert_eq!(
+            d.substitute(Ipv4Addr::new(10, 2, 0, 1)),
+            Some(Ipv4Addr::new(192, 0, 2, 80))
+        );
+        assert_eq!(d.substitute(Ipv4Addr::new(10, 1, 0, 1)), None);
+        assert_eq!(d.substitute(Ipv4Addr::new(192, 0, 2, 1)), None);
     }
 }

@@ -79,7 +79,7 @@ impl Resolver {
             let resp = wire::error_response(msg, Some(q.question()), wire::RCODE_NXDOMAIN);
             return answered(DnsPath::Local, resp);
         }
-        match self.cache.get(key, start) {
+        match self.lookup(key, start) {
             Lookup::Fresh { entry, prefetch } => {
                 if prefetch {
                     self.spawn_refresh(key);
@@ -103,7 +103,7 @@ impl Resolver {
         let mut buf = [0u8; MAX_KEY_LEN];
         let key: Key = q.key(&mut buf).into();
 
-        let (path, resp) = match self.cache.get(&key, start) {
+        let (path, resp) = match self.lookup(&key, start) {
             Lookup::Fresh { entry, .. } => (DnsPath::Cache, entry.render(&q, Instant::now(), None)),
             Lookup::Stale(stale) => {
                 let refreshed =
@@ -128,12 +128,31 @@ impl Resolver {
         Some(finish(resp, &q, transport))
     }
 
+    /// Answers decided before the domain feeds changed count as expired: they are decided again,
+    /// usually from the kept upstream answer.
+    fn lookup(&self, key: &[u8], now: Instant) -> Lookup {
+        let lookup = self.cache.get(key, now);
+        if let Lookup::Fresh { entry, .. } = &lookup
+            && let Some(policy) = &self.policy
+            && entry.epoch().is_some_and(|e| e != policy.domains_epoch())
+        {
+            return Lookup::Stale(entry.clone());
+        }
+        lookup
+    }
+
     async fn fetch(&self, key: Key) -> Option<Arc<Entry>> {
         self.flights.run(key.clone(), || self.resolve(&key)).await
     }
 
     async fn resolve(&self, key: &Key) -> Option<Arc<Entry>> {
         let qtype = wire::key_qtype(key);
+        // Read before deciding, so a change while deciding is caught by the next query.
+        let epoch = self
+            .policy
+            .as_ref()
+            .filter(|_| policy::applies_to(qtype))
+            .map(Policy::domains_epoch);
         let upstream = self.upstream_answer(key, qtype);
         // Derived types need the A decision for the same name; resolve both at once.
         let (raw, a_applied) = match &self.policy {
@@ -162,13 +181,11 @@ impl Resolver {
             (Some(p), _, Some(a)) => p.apply_derived(raw, a),
             _ => (raw, Applied::default()),
         };
-        let entry = Arc::new(Entry::build(
-            key,
-            &msg,
-            &self.cache_cfg,
-            Instant::now(),
-            applied,
-        )?);
+        let mut entry = Entry::build(key, &msg, &self.cache_cfg, Instant::now(), applied)?;
+        if let Some(epoch) = epoch {
+            entry = entry.with_epoch(epoch);
+        }
+        let entry = Arc::new(entry);
         self.cache.insert(key.clone(), entry.clone());
         Some(entry)
     }
@@ -197,7 +214,7 @@ impl Resolver {
     /// Boxed because resolving a derived type resolves the A record through this same path.
     fn entry_for(&self, key: Key) -> Pin<Box<dyn Future<Output = Option<Arc<Entry>>> + Send + '_>> {
         Box::pin(async move {
-            match self.cache.get(&key, Instant::now()) {
+            match self.lookup(&key, Instant::now()) {
                 Lookup::Fresh { entry, .. } => Some(entry),
                 _ => self.fetch(key).await,
             }
@@ -239,7 +256,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::config::{Config, RerouteConfig, UpstreamConfig, UpstreamServer};
+    use crate::config::{Config, FeedKind, RerouteConfig, UpstreamConfig, UpstreamServer};
     use crate::feed::testutil::{FeedServer, feed_of};
     use crate::proxy::Proxy;
     use crate::routes::RouteTable;
@@ -338,6 +355,7 @@ mod tests {
     struct Rerouting {
         resolver: Arc<Resolver>,
         feed_server: FeedServer,
+        domain_server: FeedServer,
         feed: Arc<crate::feed::Feed>,
         _listener: TcpListener,
     }
@@ -354,7 +372,14 @@ mod tests {
         })
         .unwrap();
         let feed_server = FeedServer::start("").await;
-        let feed = Arc::new(feed_of(&[feed_server.url()], 600));
+        let domain_server = FeedServer::start("").await;
+        let feed = Arc::new(feed_of(
+            &[
+                (feed_server.url(), FeedKind::Ips),
+                (domain_server.url(), FeedKind::Domains),
+            ],
+            600,
+        ));
         feed.refresh().await.unwrap();
         let proxy = Proxy::new(
             "127.0.0.1:1",
@@ -385,6 +410,7 @@ mod tests {
         Rerouting {
             resolver,
             feed_server,
+            domain_server,
             feed,
             _listener: listener,
         }
@@ -473,5 +499,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         assert!(rerouted <= Duration::from_millis(1500), "took {rerouted:?}");
+    }
+
+    #[tokio::test]
+    async fn a_name_added_to_a_domain_feed_is_decided_again_without_the_upstream() {
+        let t = rerouting(60).await;
+        seed_upstream(&t.resolver, "example.test", &[[10, 0, 0, 1]], 300);
+        let query = query(1, "example.test", wire::TYPE_A, None);
+
+        let first = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        assert_eq!(answer(&first), (vec![Ipv4Addr::new(10, 0, 0, 1)], 300));
+
+        t.domain_server.set("example.test\n");
+        t.feed.refresh().await.unwrap();
+        let second = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        assert_eq!(answer(&second), (vec![REDIRECT], 60));
     }
 }

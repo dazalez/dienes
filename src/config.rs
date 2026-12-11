@@ -12,7 +12,6 @@ pub struct Config {
     pub cache: CacheConfig,
     pub reroute: RerouteConfig,
     pub forwarder: ForwarderConfig,
-    pub feed: FeedConfig,
     pub metrics: MetricsConfig,
 }
 
@@ -144,8 +143,18 @@ pub struct RerouteConfig {
     pub answer_ttl: u32,
     /// Time (s) a rerouted domain stays routable after its last rerouted answer.
     pub route_ttl_secs: u64,
-    /// IPv4 prefixes that may be blocked (CIDR). IPs outside them are never probed.
-    pub candidate_ranges: Vec<String>,
+    /// IPv4 prefixes that may be blocked (CIDR). IPs outside them are never probed, unless
+    /// their name is in `domains`.
+    pub candidate_ranges: Vec<CandidateRange>,
+    /// Names whose resolved IPs are all candidates, whatever their range. A name also covers
+    /// its subdomains, and it matches the queried name or any CNAME target in the answer.
+    pub domains: Vec<String>,
+    /// Plain-text lists of currently blocked IPs or domains, combined.
+    pub feeds: Vec<FeedSource>,
+    pub feed_refresh_secs: u64,
+    pub feed_timeout_ms: u64,
+    /// Past this age (s) without a successful refresh a list is ignored, as if unset.
+    pub feed_max_age_secs: u64,
     pub probe_port: u16,
     /// Time (ms) a query waits for a probe; past it the IP is treated as blocked while a
     /// background probe with `probe_timeout_ms` settles the decision.
@@ -155,6 +164,61 @@ pub struct RerouteConfig {
     pub reachable_ttl_secs: u64,
     pub blocked_ttl_secs: u64,
     pub max_concurrent_probes: usize,
+}
+
+/// A candidate prefix, optionally with an address that serves the same sites. When every IP of
+/// an answer is blocked, a reachable substitute is answered instead of rerouting through the
+/// proxy: anycast CDNs serve any of their sites on any of their addresses.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum CandidateRange {
+    Plain(String),
+    Substituted(SubstitutedRange),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubstitutedRange {
+    pub range: String,
+    pub substitute: Ipv4Addr,
+}
+
+impl CandidateRange {
+    pub fn range(&self) -> &str {
+        match self {
+            Self::Plain(range) | Self::Substituted(SubstitutedRange { range, .. }) => range,
+        }
+    }
+
+    pub fn substitute(&self) -> Option<Ipv4Addr> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Substituted(s) => Some(s.substitute),
+        }
+    }
+}
+
+impl From<&str> for CandidateRange {
+    fn from(range: &str) -> Self {
+        Self::Plain(range.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedSource {
+    pub url: String,
+    #[serde(rename = "type")]
+    pub kind: FeedKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedKind {
+    /// IPs listed are blocked without probing, and any non-empty list means a block is active.
+    Ips,
+    /// Names listed (and their subdomains) are always rerouted through the proxy.
+    Domains,
 }
 
 /// Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4/).
@@ -182,7 +246,12 @@ impl Default for RerouteConfig {
             redirect_ip: None,
             answer_ttl: 60,
             route_ttl_secs: 600,
-            candidate_ranges: CLOUDFLARE_V4.iter().map(|r| r.to_string()).collect(),
+            candidate_ranges: CLOUDFLARE_V4.iter().map(|&r| r.into()).collect(),
+            domains: Vec::new(),
+            feeds: Vec::new(),
+            feed_refresh_secs: 60,
+            feed_timeout_ms: 10_000,
+            feed_max_age_secs: 600,
             probe_port: 443,
             probe_budget_ms: 150,
             probe_timeout_ms: 2_000,
@@ -223,30 +292,6 @@ impl Default for ForwarderConfig {
             max_connections: 4_096,
             health_interval_secs: 30,
             health_target: "1.1.1.1:443".parse().unwrap(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct FeedConfig {
-    /// Plain-text lists of currently blocked IPv4 addresses or CIDR ranges, one per line. Listed
-    /// IPs are rerouted without probing, and any non-empty list means a block is active. Only
-    /// used when rerouting is enabled.
-    pub urls: Vec<String>,
-    pub refresh_secs: u64,
-    pub timeout_ms: u64,
-    /// Past this age (s) without a successful refresh the list is ignored, as if unset.
-    pub max_age_secs: u64,
-}
-
-impl Default for FeedConfig {
-    fn default() -> Self {
-        Self {
-            urls: Vec::new(),
-            refresh_secs: 60,
-            timeout_ms: 10_000,
-            max_age_secs: 600,
         }
     }
 }
@@ -295,8 +340,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.reroute.redirect_ip, Some(Ipv4Addr::new(192, 0, 2, 53)));
-        assert_eq!(cfg.reroute.candidate_ranges, ["198.51.100.0/24"]);
+        assert_eq!(cfg.reroute.candidate_ranges, ["198.51.100.0/24".into()]);
         assert_eq!(cfg.reroute.answer_ttl, 60);
+    }
+
+    #[test]
+    fn candidate_ranges_take_an_optional_substitute() {
+        let cfg: Config = toml::from_str(
+            "[reroute]\ncandidate_ranges = [\"198.51.100.0/24\", \
+             { range = \"203.0.113.0/24\", substitute = \"192.0.2.80\" }]\n",
+        )
+        .unwrap();
+        let ranges = &cfg.reroute.candidate_ranges;
+        assert_eq!(ranges[0].range(), "198.51.100.0/24");
+        assert_eq!(ranges[0].substitute(), None);
+        assert_eq!(ranges[1].range(), "203.0.113.0/24");
+        assert_eq!(ranges[1].substitute(), Some(Ipv4Addr::new(192, 0, 2, 80)));
+
+        let typo = "[reroute]\ncandidate_ranges = [{ range = \"203.0.113.0/24\", subst = \"192.0.2.80\" }]\n";
+        assert!(toml::from_str::<Config>(typo).is_err());
+    }
+
+    #[test]
+    fn feeds_declare_their_type() {
+        let cfg: Config = toml::from_str(
+            "[reroute]\ndomains = [\"example.com\"]\n\
+             [[reroute.feeds]]\nurl = \"https://feed.example/ips.txt\"\ntype = \"ips\"\n\
+             [[reroute.feeds]]\nurl = \"https://feed.example/domains.txt\"\ntype = \"domains\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.reroute.domains, ["example.com"]);
+        let kinds: Vec<_> = cfg.reroute.feeds.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FeedKind::Ips, FeedKind::Domains]);
+
+        let untyped = "[[reroute.feeds]]\nurl = \"https://feed.example/ips.txt\"\n";
+        assert!(toml::from_str::<Config>(untyped).is_err());
+    }
+
+    #[test]
+    fn the_old_feed_section_is_rejected() {
+        assert!(toml::from_str::<Config>("[feed]\nurls = []\n").is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use dienes::config::Config;
+use dienes::config::{CandidateRange, Config, SubstitutedRange};
 use dienes::wire;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -302,6 +302,45 @@ async fn blocked_domain_is_rerouted() {
         assert_eq!(wire::rcode(&resp), wire::RCODE_NOERROR);
         assert_eq!(answers(&resp), 0, "qtype {qtype} must be NODATA");
     }
+}
+
+#[tokio::test]
+#[ignore = "needs Internet access"]
+async fn named_domain_is_rerouted_outside_candidate_ranges() {
+    let mut cfg = reroute_config(1).await;
+    cfg.reroute.candidate_ranges = Vec::new();
+    cfg.reroute.domains = vec!["example.com".into()];
+    let udp_addr = start_with(cfg, true).await.udp;
+
+    let t = Instant::now();
+    let resp = udp(udp_addr, &query(1, "www.example.com", wire::TYPE_A)).await;
+    println!("rerouted A for a named domain: {:?}", t.elapsed());
+    assert_eq!(a_answers(&resp).0, [REDIRECT]);
+
+    let resp = udp(udp_addr, &query(2, "example.org", wire::TYPE_A)).await;
+    let ips = a_answers(&resp).0;
+    assert!(!ips.is_empty() && !ips.contains(&REDIRECT));
+}
+
+#[tokio::test]
+#[ignore = "needs Internet access"]
+async fn blocked_ips_are_replaced_by_a_reachable_substitute() {
+    // Only the local listener answers on its port: the real IPs look blocked, the substitute
+    // (127.0.0.1) reachable.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = reroute_config(listener.local_addr().unwrap().port()).await;
+    cfg.reroute.candidate_ranges = vec![CandidateRange::Substituted(SubstitutedRange {
+        range: "0.0.0.0/0".into(),
+        substitute: Ipv4Addr::LOCALHOST,
+    })];
+    let udp_addr = start_with(cfg, true).await.udp;
+
+    let resp = udp(udp_addr, &query(1, "example.com", wire::TYPE_A)).await;
+    let (ips, ttls) = a_answers(&resp);
+    assert_eq!(ips, [Ipv4Addr::LOCALHOST]);
+    assert!(ttls.iter().all(|&t| t <= 60));
+    let resp = udp(udp_addr, &query(2, "example.com", wire::TYPE_AAAA)).await;
+    assert_eq!(answers(&resp), 0, "AAAA follows the replaced A answer");
 }
 
 #[tokio::test]

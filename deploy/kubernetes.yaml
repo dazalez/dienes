@@ -18,11 +18,12 @@ data:
     [reroute]
     redirect_ip = "192.0.2.53"
 
+    [[reroute.feeds]]
+    url = "https://hayahora.futbol/estado/blocked-any.txt"
+    type = "ips"
+
     [forwarder]
     proxy = "gluetun.vpn:8888"
-
-    [feed]
-    urls = ["https://hayahora.futbol/estado/blocked-any.txt"]
 ---
 # Optional: credentials of the HTTP proxy.
 # apiVersion: v1
