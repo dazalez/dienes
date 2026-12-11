@@ -9,6 +9,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info};
 
 use crate::config::ServerConfig;
+use crate::forwarder::Forwarder;
 use crate::resolver::{Fast, Resolver, Transport};
 
 /// Queries are far smaller; this leaves room for any EDNS options.
@@ -18,12 +19,17 @@ pub struct Server {
     udp: Arc<UdpSocket>,
     tcp: TcpListener,
     resolver: Arc<Resolver>,
+    forwarder: Option<Forwarder>,
     udp_workers: usize,
     tcp_idle: Duration,
 }
 
 impl Server {
-    pub async fn bind(cfg: &ServerConfig, resolver: Arc<Resolver>) -> Result<Self> {
+    pub async fn bind(
+        cfg: &ServerConfig,
+        resolver: Arc<Resolver>,
+        forwarder: Option<Forwarder>,
+    ) -> Result<Self> {
         let udp = UdpSocket::bind(cfg.listen)
             .await
             .with_context(|| format!("cannot listen on UDP {}", cfg.listen))?;
@@ -34,6 +40,7 @@ impl Server {
             udp: Arc::new(udp),
             tcp,
             resolver,
+            forwarder,
             udp_workers: cfg.udp_workers.max(1),
             tcp_idle: Duration::from_millis(cfg.tcp_idle_timeout_ms),
         })
@@ -47,9 +54,22 @@ impl Server {
         self.tcp.local_addr().expect("bound TCP socket")
     }
 
-    /// Opens the upstream connections so the first query does not pay for the handshake.
+    /// `(https, http)` addresses of the forwarder, when rerouting is enabled.
+    pub fn forwarder_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.forwarder
+            .as_ref()
+            .map(|f| (f.https_addr(), f.http_addr()))
+    }
+
+    /// Opens the upstream connections so the first query does not pay for the handshake, and
+    /// checks the proxy so rerouting can start right away.
     pub async fn warm_up(&self) {
-        self.resolver.upstream().warm_up().await;
+        let proxy = async {
+            if let Some(f) = &self.forwarder {
+                f.proxy().check().await;
+            }
+        };
+        tokio::join!(self.resolver.upstream().warm_up(), proxy);
     }
 
     pub async fn serve(self) -> Result<()> {
@@ -59,6 +79,9 @@ impl Server {
             tasks.spawn(udp_worker(self.udp.clone(), self.resolver.clone()));
         }
         tasks.spawn(tcp_acceptor(self.tcp, self.resolver, self.tcp_idle));
+        if let Some(forwarder) = self.forwarder {
+            tasks.spawn(forwarder.serve());
+        }
         // Tasks never finish unless they panic.
         if let Some(res) = tasks.join_next().await {
             res.context("a server task ended unexpectedly")?;

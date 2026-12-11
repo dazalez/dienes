@@ -61,3 +61,15 @@ probe_timeout_ms = 2000
 reachable_ttl_secs = 300
 blocked_ttl_secs = 300
 max_concurrent_probes = 64
+
+[forwarder]
+# HTTP proxy supporting CONNECT (e.g. gluetun with HTTPPROXY=on), as "host:port". Required when
+# redirect_ip is set. Credentials, if any: DIENES_PROXY_USERNAME and DIENES_PROXY_PASSWORD.
+# proxy = "192.0.2.10:8888"
+https_listen = "0.0.0.0:443"
+http_listen = "0.0.0.0:80"
+handshake_timeout_ms = 5000
+connect_timeout_ms = 5000
+max_connections = 4096
+health_interval_secs = 30
+health_target = "1.1.1.1:443"

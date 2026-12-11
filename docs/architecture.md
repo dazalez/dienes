@@ -155,7 +155,8 @@ Per response:
   These queries are resolved together with the A record of the same name and follow its decision, so the order in
   which a browser sends them does not matter.
 - Rerouting is disabled while `redirect_ip` is unset: no probes, answers pass untouched.
-- ⏳ Proxy unhealthy → do not reroute (return real IPs). DNS never fails because of the proxy.
+- Proxy unhealthy → do not reroute (real IPs are returned). DNS never fails because of the proxy. Health is checked
+  at startup and then every `health_interval_secs` (30 s) with a `CONNECT` to `health_target`.
 
 ### [6] Route table ✅
 - `domain → real IPs`, in memory, kept for `route_ttl_secs` (10 min) after the last rerouted answer, since clients and
@@ -163,11 +164,13 @@ Per response:
 - It is both the **allow list** of the forwarder and the connection **target**: the forwarder never re-resolves the
   domain and never acts as an open proxy.
 
-### [7] SNI/Host forwarder ⏳
-- :443 → read only the ClientHello (bounded read) and extract the SNI; :80 → the `Host` header.
+### [7] SNI/Host forwarder ✅
+- :443 → read only the ClientHello and extract the SNI, also when it spans several TLS records or reads; :80 → the
+  `Host` header. Reads are bounded in size (32 KiB) and time (`handshake_timeout_ms`).
 - Domain not in [6] → close.
-- `CONNECT real_IP:port` to the proxy (with `Proxy-Authorization: Basic` when credentials are set), replay the bytes
-  already read and copy in both directions.
+- `CONNECT real_IP:port` to the proxy (with `Proxy-Authorization: Basic` when credentials are set), trying the next
+  real IP if one fails; then replay the bytes already read and copy in both directions.
+- At most `max_connections` forwarded connections at a time.
 - No decryption: TLS stays end to end.
 - QUIC: nothing listens on UDP 443, so browsers fall back to TCP. The IP should **reject** UDP 443 (not silently drop
   it) so the fallback is immediate.
@@ -181,8 +184,9 @@ Per response:
 ## Configuration
 
 A TOML file (`--config PATH` or the `DIENES_CONFIG` variable); every field has a default. See
-[`config.example.toml`](../config.example.toml). Proxy credentials will be read from environment variables, never from
-the file.
+[`config.example.toml`](../config.example.toml). Proxy credentials are read from `DIENES_PROXY_USERNAME` and
+`DIENES_PROXY_PASSWORD`, never from the file. Setting `reroute.redirect_ip` without `forwarder.proxy` is a startup
+error.
 
 ## Stack
 

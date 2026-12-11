@@ -4,29 +4,48 @@
 pub mod cache;
 pub mod config;
 pub mod detector;
+pub mod forwarder;
 pub mod policy;
+pub mod proxy;
 pub mod ranges;
 pub mod resolver;
 pub mod routes;
 pub mod server;
 pub mod singleflight;
+pub mod sniff;
 pub mod upstream;
 pub mod wire;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 
 use crate::config::Config;
+use crate::forwarder::Forwarder;
 use crate::policy::Policy;
+use crate::proxy::Proxy;
 use crate::resolver::Resolver;
+use crate::routes::RouteTable;
 use crate::server::Server;
 use crate::upstream::Upstream;
 
-/// Builds the resolver and binds the sockets, without connecting to the upstreams yet.
+/// Builds every component and binds the sockets, without connecting to upstreams or the
+/// proxy yet.
 pub async fn bind(cfg: &Config) -> Result<Server> {
     let upstream = Upstream::new(&cfg.upstream)?;
-    let policy = Policy::new(&cfg.reroute)?;
+    let (policy, forwarder) = match cfg.reroute.redirect_ip {
+        None => (None, None),
+        Some(redirect_ip) => {
+            let proxy = Arc::new(Proxy::from_config(&cfg.forwarder)?);
+            let routes = Arc::new(RouteTable::new(Duration::from_secs(
+                cfg.reroute.route_ttl_secs,
+            )));
+            let policy = Policy::new(&cfg.reroute, redirect_ip, routes.clone(), proxy.clone())?;
+            let forwarder = Forwarder::bind(&cfg.forwarder, routes, proxy).await?;
+            (Some(policy), Some(forwarder))
+        }
+    };
     let resolver = Arc::new(Resolver::new(upstream, policy, &cfg.cache));
-    Server::bind(&cfg.server, resolver).await
+    Server::bind(&cfg.server, resolver, forwarder).await
 }

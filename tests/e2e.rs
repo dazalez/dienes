@@ -6,21 +6,83 @@ use std::time::{Duration, Instant};
 use dienes::config::Config;
 use dienes::wire;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-async fn start(warm: bool) -> (SocketAddr, SocketAddr) {
-    start_with(Config::default(), warm).await
+struct Running {
+    udp: SocketAddr,
+    tcp: SocketAddr,
+    https: Option<SocketAddr>,
 }
 
-async fn start_with(mut cfg: Config, warm: bool) -> (SocketAddr, SocketAddr) {
+async fn start(warm: bool) -> (SocketAddr, SocketAddr) {
+    let r = start_with(Config::default(), warm).await;
+    (r.udp, r.tcp)
+}
+
+async fn start_with(mut cfg: Config, warm: bool) -> Running {
     cfg.server.listen = "127.0.0.1:0".parse().unwrap();
     let server = dienes::bind(&cfg).await.unwrap();
     if warm {
         server.warm_up().await;
     }
-    let addrs = (server.udp_addr(), server.tcp_addr());
+    let running = Running {
+        udp: server.udp_addr(),
+        tcp: server.tcp_addr(),
+        https: server.forwarder_addrs().map(|(https, _)| https),
+    };
     tokio::spawn(server.serve());
-    addrs
+    running
+}
+
+/// CONNECT proxy with direct Internet access, standing in for a VPN exit.
+async fn direct_proxy() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    if client.read_buf(&mut buf).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).into_owned();
+                let target = head.split_whitespace().nth(1).unwrap().to_owned();
+                let Ok(mut upstream) = TcpStream::connect(&target).await else {
+                    return;
+                };
+                let _ = client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    addr
+}
+
+/// Minimal TLS 1.3-style ClientHello carrying `sni`.
+fn client_hello(sni: &str) -> Vec<u8> {
+    let len16 = |n: usize| (n as u16).to_be_bytes();
+    let name = sni.as_bytes();
+    let mut ext = [0, 0].to_vec();
+    ext.extend_from_slice(&len16(name.len() + 5));
+    ext.extend_from_slice(&len16(name.len() + 3));
+    ext.push(0);
+    ext.extend_from_slice(&len16(name.len()));
+    ext.extend_from_slice(name);
+    let mut body = vec![3, 3];
+    body.extend_from_slice(&[1; 32]);
+    body.extend_from_slice(&[0, 0, 2, 0x13, 0x01, 1, 0]);
+    body.extend_from_slice(&len16(ext.len()));
+    body.extend_from_slice(&ext);
+    let mut hs = vec![1];
+    hs.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+    hs.extend_from_slice(&body);
+    let mut record = vec![0x16, 3, 1];
+    record.extend_from_slice(&len16(hs.len()));
+    record.extend_from_slice(&hs);
+    record
 }
 
 fn query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
@@ -84,11 +146,14 @@ fn a_answers(resp: &[u8]) -> (Vec<Ipv4Addr>, Vec<u32>) {
 const REDIRECT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 
 /// Every IP is a candidate; `probe_port` decides whether they look reachable or blocked.
-fn reroute_config(probe_port: u16) -> Config {
+async fn reroute_config(probe_port: u16) -> Config {
     let mut cfg = Config::default();
     cfg.reroute.redirect_ip = Some(REDIRECT);
     cfg.reroute.candidate_ranges = vec!["0.0.0.0/0".into()];
     cfg.reroute.probe_port = probe_port;
+    cfg.forwarder.proxy = Some(direct_proxy().await.to_string());
+    cfg.forwarder.https_listen = "127.0.0.1:0".parse().unwrap();
+    cfg.forwarder.http_listen = "127.0.0.1:0".parse().unwrap();
     cfg
 }
 
@@ -109,6 +174,14 @@ async fn canary_over_udp_and_tcp() {
     .await;
     assert_eq!(&resps[1][0..2], &[0, 2]);
     assert!(resps.iter().all(|r| wire::rcode(r) == wire::RCODE_NXDOMAIN));
+}
+
+#[tokio::test]
+async fn rerouting_requires_a_proxy() {
+    let mut cfg = Config::default();
+    cfg.reroute.redirect_ip = Some(REDIRECT);
+    let err = dienes::bind(&cfg).await.err().expect("bind must fail");
+    assert!(err.to_string().contains("proxy"), "{err}");
 }
 
 #[tokio::test]
@@ -175,7 +248,7 @@ async fn concurrent_misses_are_coalesced_and_answered() {
 #[ignore = "needs Internet access"]
 async fn blocked_domain_is_rerouted() {
     // Port 1 is closed or filtered on real servers, so every probe fails.
-    let (udp_addr, _) = start_with(reroute_config(1), true).await;
+    let udp_addr = start_with(reroute_config(1).await, true).await.udp;
 
     let t = Instant::now();
     let resp = udp(udp_addr, &query(1, "example.com", wire::TYPE_A)).await;
@@ -194,7 +267,7 @@ async fn blocked_domain_is_rerouted() {
 #[tokio::test]
 #[ignore = "needs Internet access"]
 async fn reachable_domain_keeps_real_ips_with_short_ttl() {
-    let (udp_addr, _) = start_with(reroute_config(443), true).await;
+    let udp_addr = start_with(reroute_config(443).await, true).await.udp;
     let resp = udp(udp_addr, &query(1, "example.com", wire::TYPE_A)).await;
     let (ips, ttls) = a_answers(&resp);
     assert!(!ips.is_empty());
@@ -203,4 +276,23 @@ async fn reachable_domain_keeps_real_ips_with_short_ttl() {
 
     let resp = udp(udp_addr, &query(2, "example.com", wire::TYPE_AAAA)).await;
     assert!(answers(&resp) > 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Internet access"]
+async fn rerouted_tls_reaches_the_real_server() {
+    let dienes = start_with(reroute_config(1).await, true).await;
+    let resp = udp(dienes.udp, &query(1, "example.com", wire::TYPE_A)).await;
+    assert_eq!(a_answers(&resp).0, [REDIRECT]);
+
+    // The client would now connect to REDIRECT:443, which is the forwarder.
+    let mut tls = TcpStream::connect(dienes.https.unwrap()).await.unwrap();
+    tls.write_all(&client_hello("example.com")).await.unwrap();
+    let mut first = [0u8; 1];
+    tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut first))
+        .await
+        .expect("no answer through the tunnel")
+        .unwrap();
+    // A real TLS server answered: a handshake record or an alert.
+    assert!(matches!(first[0], 0x15 | 0x16), "got {:#x}", first[0]);
 }

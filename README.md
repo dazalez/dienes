@@ -3,9 +3,8 @@
 A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
 (a VPN, a VPS…), without touching your router or configuring each device.
 
-> **Status:** work in progress. dienes resolves over DoH with caching, detects blocked IPs and rewrites answers
-> accordingly, but the forwarder that carries rerouted traffic is not implemented yet: **do not set `redirect_ip`
-> on a real network until it is**. See the [roadmap](#roadmap).
+> **Status:** early but functional. Resolution, block detection and rerouting through the proxy work end to end;
+> the block feed, metrics and container image are still missing. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -40,7 +39,7 @@ keep your filtering and, if dienes goes down, your DNS falls back to its fallbac
 
 - A dedicated LAN IP with UDP/TCP 53 and TCP 80/443 free.
 - Direct Internet access through the ISP (dienes must **not** run behind the VPN).
-- An HTTP `CONNECT` proxy with an unblocked exit (only once the forwarder is available).
+- An HTTP `CONNECT` proxy with an unblocked exit, reachable from dienes.
 - An IPv4 network.
 
 ## Build and run
@@ -72,6 +71,10 @@ default value:
 | `[upstream]` | DoH resolvers (URL + bootstrap IPs) and timeouts |
 | `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
 | `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default), probing and TTLs |
+| `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
+
+To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `forwarder.proxy`. Proxy credentials,
+if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables.
 
 ## Using it with AdGuard Home / Pi-hole
 
@@ -83,8 +86,8 @@ and any forced minimum TTL: otherwise your DNS could bypass dienes or serve outd
 
 - [x] DNS with raced DoH upstreams, caching (negative TTL, prefetch, serve-stale) and coalescing of identical queries
 - [x] Block detector (candidate ranges, probing, verdict cache) and response policy
-- [ ] SNI/Host forwarder through an HTTP `CONNECT` proxy
-- [ ] Block feed, control checks through the proxy and proxy health
+- [x] SNI/Host forwarder through an HTTP `CONNECT` proxy, with proxy health checks
+- [ ] Block feed and control checks through the proxy
 - [ ] Prometheus metrics, health endpoints, container image and deployment examples
 
 ## Development

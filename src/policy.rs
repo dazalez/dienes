@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use tracing::debug;
 
 use crate::config::RerouteConfig;
 use crate::detector::{Detector, Verdict};
+use crate::proxy::Proxy;
 use crate::routes::RouteTable;
 use crate::wire::{self, RCODE_NOERROR};
 
@@ -20,27 +20,26 @@ pub struct Applied {
 
 pub struct Policy {
     detector: Arc<Detector>,
-    routes: RouteTable,
+    routes: Arc<RouteTable>,
+    proxy: Arc<Proxy>,
     redirect_ip: Ipv4Addr,
     answer_ttl: u32,
 }
 
 impl Policy {
-    /// `None` when rerouting is disabled (no `redirect_ip`).
-    pub fn new(cfg: &RerouteConfig) -> Result<Option<Self>> {
-        let Some(redirect_ip) = cfg.redirect_ip else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
+    pub fn new(
+        cfg: &RerouteConfig,
+        redirect_ip: Ipv4Addr,
+        routes: Arc<RouteTable>,
+        proxy: Arc<Proxy>,
+    ) -> Result<Self> {
+        Ok(Self {
             detector: Arc::new(Detector::new(cfg)?),
-            routes: RouteTable::new(Duration::from_secs(cfg.route_ttl_secs)),
+            routes,
+            proxy,
             redirect_ip,
             answer_ttl: cfg.answer_ttl,
-        }))
-    }
-
-    pub fn routes(&self) -> &RouteTable {
-        &self.routes
+        })
     }
 
     pub async fn apply_a(&self, name: &str, msg: Vec<u8>) -> (Vec<u8>, Applied) {
@@ -73,8 +72,12 @@ impl Policy {
         if blocked.is_empty() {
             return (msg, capped);
         }
+        let all_blocked = ips.iter().all(|ip| blocked.contains(ip));
+        if all_blocked && !self.proxy.is_healthy() {
+            return (msg, capped);
+        }
 
-        if ips.iter().all(|ip| blocked.contains(ip)) {
+        if all_blocked {
             self.routes.insert(name, &ips);
             debug!(name, "rerouting");
             let redirect = wire::redirect_response(&msg, &info, self.redirect_ip, self.answer_ttl);
@@ -112,6 +115,8 @@ pub fn is_derived_type(qtype: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::detector::testutil::loopback_detector;
     use crate::wire::testutil::*;
@@ -121,9 +126,17 @@ mod tests {
 
     async fn policy() -> (Policy, tokio::net::TcpListener) {
         let (detector, listener) = loopback_detector().await;
+        let proxy = Proxy::new(
+            "127.0.0.1:1",
+            None,
+            Duration::from_secs(1),
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        proxy.set_healthy(true);
         let policy = Policy {
             detector,
-            routes: RouteTable::new(Duration::from_secs(60)),
+            routes: Arc::new(RouteTable::new(Duration::from_secs(60))),
+            proxy: Arc::new(proxy),
             redirect_ip: REDIRECT,
             answer_ttl: 60,
         };
@@ -185,6 +198,17 @@ mod tests {
             p.routes.get("www.example.com").unwrap()[..],
             [Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::new(127, 0, 0, 3)]
         );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_rerouted_while_the_proxy_is_down() {
+        let (p, _l) = policy().await;
+        p.proxy.set_healthy(false);
+        let msg = a_response("example.com", &[[127, 0, 0, 2]], 300);
+        let (out, applied) = p.apply_a("example.com", msg.clone()).await;
+        assert_eq!(out, msg);
+        assert!(!applied.rerouted);
+        assert!(p.routes.get("example.com").is_none());
     }
 
     #[tokio::test]

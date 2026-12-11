@@ -23,6 +23,9 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/detector.rs` | Candidate check, TCP probes with a budget, verdict cache |
 | `src/ranges.rs` | IPv4 prefix set |
 | `src/routes.rs` | Rerouted domains and their real IPs |
+| `src/forwarder.rs` | 443/80 listeners that tunnel rerouted connections through the proxy |
+| `src/sniff.rs` | Destination name from a TLS ClientHello (SNI) or an HTTP `Host` header |
+| `src/proxy.rs` | HTTP `CONNECT` client and proxy health |
 | `src/server.rs` | UDP/TCP front end |
 | `src/config.rs` | TOML configuration |
 | `tests/e2e.rs` | End-to-end tests against the real server |

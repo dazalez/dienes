@@ -11,6 +11,7 @@ pub struct Config {
     pub upstream: UpstreamConfig,
     pub cache: CacheConfig,
     pub reroute: RerouteConfig,
+    pub forwarder: ForwarderConfig,
 }
 
 impl Config {
@@ -186,6 +187,40 @@ impl Default for RerouteConfig {
             reachable_ttl_secs: 300,
             blocked_ttl_secs: 300,
             max_concurrent_probes: 64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForwarderConfig {
+    /// HTTP proxy supporting `CONNECT`, as `host:port`. Required when rerouting is enabled.
+    /// Credentials, if any, come from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`.
+    pub proxy: Option<String>,
+    pub https_listen: SocketAddr,
+    pub http_listen: SocketAddr,
+    /// Time (ms) a client has to send its TLS ClientHello or HTTP request headers.
+    pub handshake_timeout_ms: u64,
+    /// Time (ms) to reach the proxy and get its answer to `CONNECT`.
+    pub connect_timeout_ms: u64,
+    pub max_connections: usize,
+    /// Every `health_interval_secs` a `CONNECT` to `health_target` checks the proxy; while it
+    /// fails, nothing is rerouted.
+    pub health_interval_secs: u64,
+    pub health_target: SocketAddr,
+}
+
+impl Default for ForwarderConfig {
+    fn default() -> Self {
+        Self {
+            proxy: None,
+            https_listen: "0.0.0.0:443".parse().unwrap(),
+            http_listen: "0.0.0.0:80".parse().unwrap(),
+            handshake_timeout_ms: 5_000,
+            connect_timeout_ms: 5_000,
+            max_connections: 4_096,
+            health_interval_secs: 30,
+            health_target: "1.1.1.1:443".parse().unwrap(),
         }
     }
 }
