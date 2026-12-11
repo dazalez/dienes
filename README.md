@@ -3,8 +3,8 @@
 A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
 (a VPN, a VPS…), without touching your router or configuring each device.
 
-> **Status:** early but functional. Resolution, block detection (probes and an optional public feed) and rerouting
-> through the proxy work end to end; metrics and a container image are still missing. See the [roadmap](#roadmap).
+> **Status:** early but functional. Resolution, block detection (probes and an optional public feed), rerouting
+> through the proxy, metrics and packaging are in place. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -60,6 +60,29 @@ dig @127.0.0.1 -p 5353 example.com
 
 Log verbosity is controlled with `RUST_LOG` (default `info`).
 
+## Deploy
+
+- **Container image:** `docker build -t dienes .` builds a minimal non-root image (distroless, with root
+  certificates). It reads `/etc/dienes/config.toml`. Binding ports below 1024 as non-root needs the
+  `net.ipv4.ip_unprivileged_port_start=0` sysctl, which both examples below set.
+- **Docker Compose next to gluetun:** [`deploy/docker-compose.yml`](deploy/docker-compose.yml) with
+  [`deploy/config.toml`](deploy/config.toml).
+- **Kubernetes:** [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml), a single replica behind `LoadBalancer`
+  Services sharing one address, with probes on `/readyz` and `/healthz`.
+
+Then point your DNS server at dienes and go through the
+[deployment checklist](docs/architecture.md#checking-a-deployment).
+
+## Monitoring
+
+With `[metrics]` enabled (the default), port 9153 serves:
+
+| Path | Content |
+|---|---|
+| `/metrics` | Prometheus metrics: DNS queries and latency by path (cache, resolved, stale, failed, local), upstream failures, probe verdicts, rerouted and filtered answers, tunnels, bytes, proxy health and feed status |
+| `/healthz` | `200` while the process is alive |
+| `/readyz` | `200` once DNS is being served; it does not depend on the proxy |
+
 ## Configuration
 
 A TOML file; every field is optional. [`config.example.toml`](config.example.toml) lists every option with its
@@ -73,6 +96,7 @@ default value:
 | `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default), probing and TTLs |
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
 | `[feed]` | Optional URLs of public lists of currently blocked IPs (combined), refresh rate and maximum age |
+| `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
 
 To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `forwarder.proxy`. Proxy credentials,
 if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables.
@@ -97,12 +121,8 @@ Each step is delivered working and tested before the next one starts.
 4. [x] **Block feed and control checks:** optional plain-text feed of blocked IPs (e.g. hayahora.futbol for LaLiga)
    refreshed with conditional requests; listed IPs are blocked without probing, and outside an active block no query
    waits for a probe. A control probe through the proxy tells «blocked by the ISP» from «server down».
-5. [ ] **Observability and packaging:**
-   - Prometheus metrics: DNS latency per path (cache hit, upstream, probe), cache hit ratio, probes and verdicts,
-     rerouted domains, forwarded connections and bytes.
-   - `/healthz` and `/readyz` endpoints (readiness independent of the proxy).
-   - Static binary and minimal container image with root certificates.
-   - Deployment examples: Docker Compose next to gluetun, and Kubernetes with a `LoadBalancer` Service.
+5. [x] **Observability and packaging:** Prometheus metrics, `/healthz` and `/readyz`, a minimal non-root container
+   image, and deployment examples for Docker Compose (next to gluetun) and Kubernetes.
 
 Smaller pending items:
 

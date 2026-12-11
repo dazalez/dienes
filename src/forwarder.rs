@@ -9,15 +9,10 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::config::ForwarderConfig;
+use crate::metrics::{METRICS, Protocol};
 use crate::proxy::Proxy;
 use crate::routes::RouteTable;
 use crate::sniff::{self, MAX_SNIFF, Sniffed};
-
-#[derive(Debug, Clone, Copy)]
-enum Protocol {
-    Tls,
-    Http,
-}
 
 pub struct Forwarder {
     https: TcpListener,
@@ -108,8 +103,37 @@ async fn accept(listener: TcpListener, protocol: Protocol, shared: Arc<Shared>) 
 }
 
 async fn forward(mut client: TcpStream, protocol: Protocol, shared: &Shared) -> Result<()> {
+    let (mut upstream, head, early) = match open_tunnel(&mut client, protocol, shared).await {
+        Ok(tunnel) => tunnel,
+        Err(e) => {
+            METRICS.forward_rejected();
+            return Err(e);
+        }
+    };
+    METRICS.forward_started(protocol);
+    let copied = async {
+        upstream.write_all(&head).await?;
+        client.write_all(&early).await?;
+        tokio::io::copy_bidirectional(&mut client, &mut upstream).await
+    }
+    .await;
+    let (to_server, to_client) = copied.as_ref().map_or((0, 0), |&counts| counts);
+    METRICS.forward_ended(
+        to_server + head.len() as u64,
+        to_client + early.len() as u64,
+    );
+    copied?;
+    Ok(())
+}
+
+/// Reads the destination and opens the tunnel; returns it with the bytes read from each side.
+async fn open_tunnel(
+    client: &mut TcpStream,
+    protocol: Protocol,
+    shared: &Shared,
+) -> Result<(TcpStream, Vec<u8>, Vec<u8>)> {
     client.set_nodelay(true)?;
-    let (name, head) = tokio::time::timeout(shared.handshake_timeout, sniff(&mut client, protocol))
+    let (name, head) = tokio::time::timeout(shared.handshake_timeout, sniff(client, protocol))
         .await
         .context("client too slow")??;
     let ips = shared.routes.get(&name).context("domain is not rerouted")?;
@@ -117,11 +141,8 @@ async fn forward(mut client: TcpStream, protocol: Protocol, shared: &Shared) -> 
         Protocol::Tls => shared.tls_port,
         Protocol::Http => shared.http_port,
     };
-    let (mut upstream, early) = connect_any(&shared.proxy, &ips, port).await?;
-    upstream.write_all(&head).await?;
-    client.write_all(&early).await?;
-    tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
-    Ok(())
+    let (upstream, early) = connect_any(&shared.proxy, &ips, port).await?;
+    Ok((upstream, head, early))
 }
 
 /// Reads until the destination name is known; returns it with every byte read so far.

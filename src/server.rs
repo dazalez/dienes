@@ -8,6 +8,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 use tracing::{debug, info};
 
+use crate::admin::Admin;
 use crate::config::ServerConfig;
 use crate::feed::Feed;
 use crate::forwarder::Forwarder;
@@ -22,6 +23,7 @@ pub struct Server {
     resolver: Arc<Resolver>,
     forwarder: Option<Forwarder>,
     feed: Option<Arc<Feed>>,
+    admin: Option<Admin>,
     udp_workers: usize,
     tcp_idle: Duration,
 }
@@ -32,6 +34,7 @@ impl Server {
         resolver: Arc<Resolver>,
         forwarder: Option<Forwarder>,
         feed: Option<Arc<Feed>>,
+        admin: Option<Admin>,
     ) -> Result<Self> {
         let udp = UdpSocket::bind(cfg.listen)
             .await
@@ -45,6 +48,7 @@ impl Server {
             resolver,
             forwarder,
             feed,
+            admin,
             udp_workers: cfg.udp_workers.max(1),
             tcp_idle: Duration::from_millis(cfg.tcp_idle_timeout_ms),
         })
@@ -56,6 +60,10 @@ impl Server {
 
     pub fn tcp_addr(&self) -> SocketAddr {
         self.tcp.local_addr().expect("bound TCP socket")
+    }
+
+    pub fn admin_addr(&self) -> Option<SocketAddr> {
+        self.admin.as_ref().map(Admin::addr)
     }
 
     /// `(https, http)` addresses of the forwarder, when rerouting is enabled.
@@ -83,6 +91,7 @@ impl Server {
 
     pub async fn serve(self) -> Result<()> {
         info!(udp = %self.udp_addr(), tcp = %self.tcp_addr(), "dienes listening");
+        crate::metrics::METRICS.set_ready();
         let mut tasks = JoinSet::new();
         for _ in 0..self.udp_workers {
             tasks.spawn(udp_worker(self.udp.clone(), self.resolver.clone()));
@@ -93,6 +102,9 @@ impl Server {
         }
         if let Some(feed) = self.feed {
             tasks.spawn(async move { feed.watch().await });
+        }
+        if let Some(admin) = self.admin {
+            tasks.spawn(admin.serve());
         }
         // Tasks never finish unless they panic.
         if let Some(res) = tasks.join_next().await {

@@ -210,10 +210,17 @@ Per response:
 - QUIC: nothing listens on UDP 443, so browsers fall back to TCP. The IP should **reject** UDP 443 (not silently drop
   it) so the fallback is immediate.
 
-### [8] Observability ⏳
-- Prometheus: DNS latency histograms (p50/p99) per path (hit, upstream, probe), cache hit ratio, probes and outcomes,
-  rerouted domains, forwarded connections and bytes.
-- `/healthz` and `/readyz` (readiness does **not** depend on the proxy).
+### [8] Observability ✅
+- Prometheus text format on `[metrics] listen` (`0.0.0.0:9153`), from process-wide atomic counters (cheap enough for
+  the hot path) and a small built-in HTTP server:
+  - `dienes_dns_queries_total{transport,path}` and the `dienes_dns_duration_seconds{path}` histogram, with `path` one
+    of `cache`, `resolved`, `stale`, `failed`, `local`;
+  - `dienes_upstream_failures_total`, `dienes_probes_total{verdict}`, `dienes_rerouted_answers_total`,
+    `dienes_filtered_answers_total`;
+  - `dienes_forwarded_connections_total{protocol}`, `dienes_forwarded_connections_active`,
+    `dienes_forward_rejected_total`, `dienes_forwarded_bytes_total{direction}`;
+  - `dienes_proxy_healthy` and `dienes_feed_status` (0 unknown, 1 no active block, 2 block active).
+- `/healthz`: alive. `/readyz`: serving DNS; it does **not** depend on the proxy.
 - Structured logs; queries are not logged by default.
 
 ## Configuration
@@ -234,7 +241,7 @@ error.
 | Cache | `moka` (sync, per-entry expiry) |
 | SNI | Minimal in-house ClientHello parser |
 | Forwarder | `tokio::net` + bidirectional copy |
-| Binary | Static (musl); minimal image with root certificates |
+| Image | Release build on Debian, run on distroless `cc` as non-root, with root certificates |
 
 ## Latency budget (indicative)
 

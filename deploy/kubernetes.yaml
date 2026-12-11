@@ -1,0 +1,144 @@
+# dienes on Kubernetes with a fixed LAN address. The example uses MetalLB annotations; adapt them
+# to your load balancer. Replace:
+#   - 192.0.2.53            the LAN address for dienes (also redirect_ip in the ConfigMap)
+#   - registry.example.com  the registry where you pushed the image built from the Dockerfile
+#   - gluetun.vpn:8888      the Service of your gluetun (HTTPPROXY=on) or any HTTP CONNECT proxy
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dienes
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dienes
+  namespace: dienes
+data:
+  config.toml: |
+    [reroute]
+    redirect_ip = "192.0.2.53"
+
+    [forwarder]
+    proxy = "gluetun.vpn:8888"
+
+    [feed]
+    urls = ["https://hayahora.futbol/estado/blocked-any.txt"]
+---
+# Optional: credentials of the HTTP proxy.
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: dienes-proxy
+#   namespace: dienes
+# stringData:
+#   DIENES_PROXY_USERNAME: user
+#   DIENES_PROXY_PASSWORD: password
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dienes
+  namespace: dienes
+  labels:
+    app.kubernetes.io/name: dienes
+spec:
+  # A single instance: caches and the route table live in memory.
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dienes
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dienes
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: dienes
+          image: registry.example.com/dienes:0.1.0
+          # envFrom:
+          #   - secretRef:
+          #       name: dienes-proxy
+          ports:
+            - { name: dns-udp, containerPort: 53, protocol: UDP }
+            - { name: dns-tcp, containerPort: 53, protocol: TCP }
+            - { name: http, containerPort: 80, protocol: TCP }
+            - { name: https, containerPort: 443, protocol: TCP }
+            - { name: metrics, containerPort: 9153, protocol: TCP }
+          readinessProbe:
+            httpGet: { path: /readyz, port: metrics }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/dienes
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: dienes
+---
+# UDP and TCP on the same address: two Services sharing it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dienes-udp
+  namespace: dienes
+  annotations:
+    metallb.io/loadBalancerIPs: 192.0.2.53
+    metallb.io/allow-shared-ip: dienes
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: dienes
+  ports:
+    - { name: dns-udp, port: 53, targetPort: dns-udp, protocol: UDP }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dienes-tcp
+  namespace: dienes
+  annotations:
+    metallb.io/loadBalancerIPs: 192.0.2.53
+    metallb.io/allow-shared-ip: dienes
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: dienes
+  ports:
+    - { name: dns-tcp, port: 53, targetPort: dns-tcp, protocol: TCP }
+    - { name: http, port: 80, targetPort: http, protocol: TCP }
+    - { name: https, port: 443, targetPort: https, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dienes-metrics
+  namespace: dienes
+spec:
+  selector:
+    app.kubernetes.io/name: dienes
+  ports:
+    - { name: metrics, port: 9153, targetPort: metrics }

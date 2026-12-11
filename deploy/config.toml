@@ -1,0 +1,13 @@
+# dienes configuration for the deployment examples. Replace 192.0.2.53 with the LAN address where
+# dienes is reachable; every other option keeps its default (see config.example.toml).
+
+[reroute]
+redirect_ip = "192.0.2.53"
+
+[forwarder]
+# gluetun's HTTP proxy (HTTPPROXY=on). In Kubernetes, use its Service name instead.
+proxy = "gluetun:8888"
+
+[feed]
+# Pick the list of your ISP; see config.example.toml.
+urls = ["https://hayahora.futbol/estado/blocked-any.txt"]

@@ -7,6 +7,7 @@ use tracing::warn;
 
 use crate::cache::{DnsCache, Entry, Key, Lookup};
 use crate::config::CacheConfig;
+use crate::metrics::{DnsPath, METRICS};
 use crate::policy::{self, Applied, Policy};
 use crate::singleflight::SingleFlight;
 use crate::upstream::Upstream;
@@ -61,26 +62,30 @@ impl Resolver {
     }
 
     pub fn try_fast(self: &Arc<Self>, msg: &[u8], transport: Transport) -> Fast {
+        let start = Instant::now();
+        let answered = |path, resp| {
+            METRICS.dns_answered(transport, path, start.elapsed());
+            Fast::Done(resp)
+        };
         let q = match wire::parse_query(msg) {
             Ok(q) => q,
-            Err(e) => return error_for(msg, e).map_or(Fast::Drop, Fast::Done),
+            Err(e) => {
+                return error_for(msg, e).map_or(Fast::Drop, |resp| answered(DnsPath::Local, resp));
+            }
         };
         let mut buf = [0u8; MAX_KEY_LEN];
         let key = q.key(&mut buf);
         if wire::is_canary(key) {
-            return Fast::Done(wire::error_response(
-                msg,
-                Some(q.question()),
-                wire::RCODE_NXDOMAIN,
-            ));
+            let resp = wire::error_response(msg, Some(q.question()), wire::RCODE_NXDOMAIN);
+            return answered(DnsPath::Local, resp);
         }
-        let now = Instant::now();
-        match self.cache.get(key, now) {
+        match self.cache.get(key, start) {
             Lookup::Fresh { entry, prefetch } => {
                 if prefetch {
                     self.spawn_refresh(key);
                 }
-                Fast::Done(finish(entry.render(&q, now, None), &q, transport))
+                let resp = finish(entry.render(&q, start, None), &q, transport);
+                answered(DnsPath::Cache, resp)
             }
             Lookup::Stale(_) | Lookup::Miss => Fast::Slow,
         }
@@ -93,25 +98,33 @@ impl Resolver {
             Fast::Drop => return None,
             Fast::Slow => {}
         }
+        let start = Instant::now();
         let q = wire::parse_query(msg).ok()?;
         let mut buf = [0u8; MAX_KEY_LEN];
         let key: Key = q.key(&mut buf).into();
 
-        let resp = match self.cache.get(&key, Instant::now()) {
-            Lookup::Fresh { entry, .. } => entry.render(&q, Instant::now(), None),
+        let (path, resp) = match self.cache.get(&key, start) {
+            Lookup::Fresh { entry, .. } => (DnsPath::Cache, entry.render(&q, Instant::now(), None)),
             Lookup::Stale(stale) => {
                 let refreshed =
                     tokio::time::timeout(self.stale_refresh_timeout, self.fetch(key)).await;
                 match refreshed {
-                    Ok(Some(entry)) => entry.render(&q, Instant::now(), None),
-                    _ => stale.render(&q, Instant::now(), Some(self.stale_ttl)),
+                    Ok(Some(entry)) => (DnsPath::Resolved, entry.render(&q, Instant::now(), None)),
+                    _ => (
+                        DnsPath::Stale,
+                        stale.render(&q, Instant::now(), Some(self.stale_ttl)),
+                    ),
                 }
             }
             Lookup::Miss => match self.fetch(key).await {
-                Some(entry) => entry.render(&q, Instant::now(), None),
-                None => wire::error_response(msg, Some(q.question()), wire::RCODE_SERVFAIL),
+                Some(entry) => (DnsPath::Resolved, entry.render(&q, Instant::now(), None)),
+                None => (
+                    DnsPath::Failed,
+                    wire::error_response(msg, Some(q.question()), wire::RCODE_SERVFAIL),
+                ),
             },
         };
+        METRICS.dns_answered(transport, path, start.elapsed());
         Some(finish(resp, &q, transport))
     }
 
@@ -132,7 +145,10 @@ impl Resolver {
             _ => (upstream.await, None),
         };
         let raw = raw
-            .inspect_err(|e| warn!(error = %e, "upstream resolution failed"))
+            .inspect_err(|e| {
+                METRICS.upstream_failed();
+                warn!(error = %e, "upstream resolution failed");
+            })
             .ok()?;
         let matches =
             wire::parse_response(&raw).is_some_and(|info| wire::question_matches(&raw, &info, key));

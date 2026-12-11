@@ -1,0 +1,36 @@
+# dienes next to gluetun. dienes keeps its own network path to the Internet (through the ISP);
+# only rerouted connections go through gluetun's HTTP proxy, and from there through the VPN.
+#
+# Replace 192.0.2.53 with a LAN address of the Docker host whose ports 53, 80 and 443 are free,
+# and set the same address as redirect_ip in config.toml.
+services:
+  gluetun:
+    image: qmcgaw/gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: your-provider # see the gluetun wiki for your provider's settings
+      HTTPPROXY: "on"
+      # HTTPPROXY_USER and HTTPPROXY_PASSWORD, if set, must match dienes' DIENES_PROXY_* below.
+    restart: unless-stopped
+
+  dienes:
+    build: ..
+    depends_on:
+      - gluetun
+    ports:
+      - "192.0.2.53:53:53/udp"
+      - "192.0.2.53:53:53/tcp"
+      - "192.0.2.53:80:80/tcp"
+      - "192.0.2.53:443:443/tcp"
+      - "9153:9153/tcp" # /metrics, /healthz, /readyz
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    volumes:
+      - ./config.toml:/etc/dienes/config.toml:ro
+    # environment:
+    #   DIENES_PROXY_USERNAME: user
+    #   DIENES_PROXY_PASSWORD: password
+    restart: unless-stopped

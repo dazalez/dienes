@@ -8,6 +8,7 @@ use tracing::debug;
 use crate::config::RerouteConfig;
 use crate::detector::{Detector, Verdict};
 use crate::feed::Feed;
+use crate::metrics::METRICS;
 use crate::proxy::Proxy;
 use crate::routes::RouteTable;
 use crate::wire::{self, RCODE_NOERROR};
@@ -81,6 +82,7 @@ impl Policy {
 
         if all_blocked {
             self.routes.insert(name, &ips);
+            METRICS.answer_rerouted();
             debug!(name, "rerouting");
             let redirect = wire::redirect_response(&msg, &info, self.redirect_ip, self.answer_ttl);
             return (
@@ -96,7 +98,10 @@ impl Policy {
             wire::a_address(&msg, r).is_none_or(|ip| !blocked.contains(&ip))
         });
         match filtered {
-            Some(filtered) => (filtered, capped),
+            Some(filtered) => {
+                METRICS.answer_filtered();
+                (filtered, capped)
+            }
             None => (msg, capped),
         }
     }

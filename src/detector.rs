@@ -12,6 +12,7 @@ use tracing::debug;
 
 use crate::config::RerouteConfig;
 use crate::feed::{Feed, FeedStatus};
+use crate::metrics::METRICS;
 use crate::proxy::Proxy;
 use crate::ranges::Ranges;
 use crate::singleflight::SingleFlight;
@@ -177,6 +178,7 @@ impl Detector {
                 feed_epoch,
             },
         );
+        METRICS.probed(verdict as usize);
         debug!(%ip, ?verdict, "probe verdict");
         verdict
     }

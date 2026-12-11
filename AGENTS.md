@@ -29,8 +29,11 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/proxy.rs` | HTTP `CONNECT` client and proxy health |
 | `src/server.rs` | UDP/TCP front end |
 | `src/config.rs` | TOML configuration |
+| `src/metrics.rs` | Process-wide counters and their Prometheus rendering |
+| `src/admin.rs` | `/metrics`, `/healthz` and `/readyz` HTTP endpoints |
 | `tests/e2e.rs` | End-to-end tests against the real server |
 | `config.example.toml` | Every option with its default value |
+| `Dockerfile`, `deploy/` | Container image and deployment examples (Docker Compose, Kubernetes) |
 
 ## Commands
 

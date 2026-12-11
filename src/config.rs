@@ -13,6 +13,7 @@ pub struct Config {
     pub reroute: RerouteConfig,
     pub forwarder: ForwarderConfig,
     pub feed: FeedConfig,
+    pub metrics: MetricsConfig,
 }
 
 impl Config {
@@ -250,6 +251,23 @@ impl Default for FeedConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// Serves `/metrics` (Prometheus), `/healthz` and `/readyz` on `listen`.
+    pub enabled: bool,
+    pub listen: SocketAddr,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: "0.0.0.0:9153".parse().unwrap(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +305,13 @@ mod tests {
         let example = Config::load(Some(&path)).unwrap();
         let defaults = Config::default();
         assert_eq!(format!("{example:?}"), format!("{defaults:?}"));
+    }
+
+    #[test]
+    fn deployment_example_is_valid() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/config.toml");
+        let cfg = Config::load(Some(&path)).unwrap();
+        assert!(cfg.reroute.redirect_ip.is_some() && cfg.forwarder.proxy.is_some());
     }
 
     #[test]

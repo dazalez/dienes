@@ -1,11 +1,13 @@
 //! dienes: a DNS server that routes traffic to ISP-blocked IPs through a proxy.
 //! See `docs/architecture.md`.
 
+pub mod admin;
 pub mod cache;
 pub mod config;
 pub mod detector;
 pub mod feed;
 pub mod forwarder;
+pub mod metrics;
 pub mod policy;
 pub mod proxy;
 pub mod ranges;
@@ -22,6 +24,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+use crate::admin::Admin;
 use crate::config::Config;
 use crate::feed::Feed;
 use crate::forwarder::Forwarder;
@@ -56,5 +59,9 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
         }
     };
     let resolver = Arc::new(Resolver::new(upstream, policy, &cfg.cache));
-    Server::bind(&cfg.server, resolver, forwarder, feed).await
+    let admin = match cfg.metrics.enabled {
+        true => Some(Admin::bind(cfg.metrics.listen).await?),
+        false => None,
+    };
+    Server::bind(&cfg.server, resolver, forwarder, feed, admin).await
 }

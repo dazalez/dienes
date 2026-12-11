@@ -8,6 +8,7 @@ use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 use crate::config::ForwarderConfig;
+use crate::metrics::METRICS;
 
 const MAX_RESPONSE_HEAD: usize = 8 * 1024;
 
@@ -108,6 +109,7 @@ impl Proxy {
     pub async fn check(&self) -> bool {
         let result = self.connect(self.health_target).await;
         let healthy = result.is_ok();
+        METRICS.set_proxy_healthy(healthy);
         let first = !self.checked.swap(true, Ordering::Relaxed);
         let changed = self.healthy.swap(healthy, Ordering::Relaxed) != healthy;
         if first || changed {

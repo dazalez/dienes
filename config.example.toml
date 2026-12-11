@@ -77,9 +77,15 @@ health_target = "1.1.1.1:443"
 [feed]
 # Plain-text lists of currently blocked IPs (one address or CIDR range per line), combined. For the
 # LaLiga blocks in Spain, hayahora.futbol publishes one per ISP: blocked-digi.txt,
-# blocked-movistar.txt, blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all.
+# blocked-masmovil.txt, blocked-movistar.txt (also for O2, on Movistar's network),
+# blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all of them.
 urls = []
 # urls = ["https://hayahora.futbol/estado/blocked-movistar.txt"]
 refresh_secs = 60
 timeout_ms = 10000
 max_age_secs = 600
+
+[metrics]
+# /metrics (Prometheus), /healthz and /readyz.
+enabled = true
+listen = "0.0.0.0:9153"

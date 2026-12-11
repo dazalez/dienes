@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use crate::config::FeedConfig;
+use crate::metrics::METRICS;
 use crate::ranges::Ranges;
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -152,6 +153,7 @@ impl Feed {
             warn!(error = %e, "block feed refresh failed");
         }
         let status = self.status();
+        METRICS.set_feed_status(status as u64);
         if self.logged.swap(status as u8, Ordering::Relaxed) != status as u8 {
             match status {
                 FeedStatus::Active => info!("block feed: block active"),

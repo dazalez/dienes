@@ -12,6 +12,7 @@ struct Running {
     udp: SocketAddr,
     tcp: SocketAddr,
     https: Option<SocketAddr>,
+    admin: Option<SocketAddr>,
 }
 
 async fn start(warm: bool) -> (SocketAddr, SocketAddr) {
@@ -21,6 +22,7 @@ async fn start(warm: bool) -> (SocketAddr, SocketAddr) {
 
 async fn start_with(mut cfg: Config, warm: bool) -> Running {
     cfg.server.listen = "127.0.0.1:0".parse().unwrap();
+    cfg.metrics.listen = "127.0.0.1:0".parse().unwrap();
     let server = dienes::bind(&cfg).await.unwrap();
     if warm {
         server.warm_up().await;
@@ -29,6 +31,7 @@ async fn start_with(mut cfg: Config, warm: bool) -> Running {
         udp: server.udp_addr(),
         tcp: server.tcp_addr(),
         https: server.forwarder_addrs().map(|(https, _)| https),
+        admin: server.admin_addr(),
     };
     tokio::spawn(server.serve());
     running
@@ -174,6 +177,42 @@ async fn canary_over_udp_and_tcp() {
     .await;
     assert_eq!(&resps[1][0..2], &[0, 2]);
     assert!(resps.iter().all(|r| wire::rcode(r) == wire::RCODE_NXDOMAIN));
+}
+
+async fn http_get(addr: SocketAddr, path: &str) -> String {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    out
+}
+
+#[tokio::test]
+async fn metrics_and_readiness_are_served() {
+    let dienes = start_with(Config::default(), false).await;
+    let admin = dienes.admin.unwrap();
+    // Readiness flips once serving starts, which happens in a spawned task.
+    for _ in 0..50 {
+        if http_get(admin, "/readyz").await.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(http_get(admin, "/readyz").await.starts_with("HTTP/1.1 200"));
+
+    let count = |text: &str| -> u64 {
+        let line = "dienes_dns_queries_total{transport=\"udp\",path=\"local\"} ";
+        text.lines()
+            .find_map(|l| l.strip_prefix(line))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = count(&http_get(admin, "/metrics").await);
+    udp(dienes.udp, &query(9, "use-application-dns.net", 1)).await;
+    assert!(count(&http_get(admin, "/metrics").await) > before);
 }
 
 #[tokio::test]
