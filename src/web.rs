@@ -2,6 +2,7 @@
 //! components, and the single-page app built from `web/` and embedded at compile time.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tracing::warn;
 
 use crate::admin::{Request, Response};
 use crate::config::{AdminConfig, FeedKind};
@@ -110,12 +112,73 @@ impl Web {
                     None => error("400 Bad Request", "range must be 1h, 24h, 7d or 30d"),
                 }
             }
-            ("GET", "queries") => ok(self.queries(req)),
+            ("GET", "queries") => self.queries(req).await,
+            ("GET", "backup") => self.export().await,
+            ("POST", "backup") => self.import(req).await,
             ("GET", "routing") => ok(self.routing()),
             ("GET", "detector") => ok(self.detector()),
             _ => error("404 Not Found", "no such endpoint"),
         };
         response.with_header("cache-control", "no-store".into())
+    }
+
+    /// Where to write the body of an upload, or why it is refused; `None` for other requests.
+    pub fn upload_target(&self, req: &Request) -> Option<Result<PathBuf, Response>> {
+        if (req.method.as_str(), req.path.as_str()) != ("POST", "/api/backup") {
+            return None;
+        }
+        // As with the login: a cross-site request cannot send this type without a preflight.
+        let is_binary = req
+            .header("content-type")
+            .is_some_and(|t| t.starts_with("application/octet-stream"));
+        Some(match self.stats.store() {
+            _ if !self.auth.is_valid(req) => Err(error("401 Unauthorized", "not logged in")),
+            _ if !is_binary => Err(error(
+                "415 Unsupported Media Type",
+                "expected application/octet-stream",
+            )),
+            Some(store) => Ok(store.temp_path("import")),
+            None => Err(error("409 Conflict", "storage is off")),
+        })
+    }
+
+    async fn export(&self) -> Response {
+        let Some(store) = self.stats.store().cloned() else {
+            return error("409 Conflict", "storage is off");
+        };
+        match tokio::task::spawn_blocking(move || store.export()).await {
+            Ok(Ok(file)) => Response::new("200 OK", "application/vnd.sqlite3", Vec::new())
+                .with_file(file)
+                .with_header("content-disposition", "attachment".into()),
+            Ok(Err(e)) => {
+                warn!(error = %e, "cannot export the database");
+                error("500 Internal Server Error", "cannot export the database")
+            }
+            Err(_) => error("500 Internal Server Error", "cannot export the database"),
+        }
+    }
+
+    async fn import(&self, req: &Request) -> Response {
+        let (Some(store), Some(upload)) = (self.stats.store().cloned(), &req.upload) else {
+            return error("400 Bad Request", "expected a backup file");
+        };
+        let path = upload.path().to_owned();
+        let stats = self.stats.clone();
+        let resolver = self.sources.resolver.clone();
+        let imported = tokio::task::spawn_blocking(move || -> Result<()> {
+            store.import(&path)?;
+            stats.reload()?;
+            if let Some(policy) = resolver.policy() {
+                policy.detector().reload(&store)?;
+            }
+            Ok(())
+        })
+        .await;
+        match imported {
+            Ok(Ok(())) => ok(json!({})),
+            Ok(Err(e)) => error("400 Bad Request", &format!("{e:#}")),
+            Err(_) => error("500 Internal Server Error", "the import failed"),
+        }
     }
 
     async fn login(&self, req: &Request) -> Response {
@@ -178,12 +241,16 @@ impl Web {
                 FeedStatus::Inactive => "inactive",
                 FeedStatus::Active => "active",
             }),
+            "storage": self.stats.store().map(|store| json!({
+                "size_bytes": store.size(),
+                "retention_days": store.retention_days(),
+            })),
             "tunnels_active": METRICS.forwards_active(),
             "events_dropped": METRICS.snapshot().events_dropped,
         })
     }
 
-    fn queries(&self, req: &Request) -> Value {
+    async fn queries(&self, req: &Request) -> Response {
         let non_empty = |name| req.param(name).filter(|v| !v.is_empty());
         let filter = QueryFilter {
             search: non_empty("search").map(|s| s.to_ascii_lowercase()),
@@ -198,12 +265,17 @@ impl Web {
                 .unwrap_or(50)
                 .min(MAX_PAGE),
         };
-        let page = self.stats.queries(&filter);
-        json!({
-            "enabled": self.stats.query_log_enabled(),
-            "total": page.total,
-            "items": page.items,
-        })
+        match self.stats.queries(filter).await {
+            Ok(page) => ok(json!({
+                "enabled": self.stats.query_log_enabled(),
+                "total": page.total,
+                "items": page.items,
+            })),
+            Err(e) => {
+                warn!(error = %e, "cannot read the query log");
+                error("500 Internal Server Error", "cannot read the query log")
+            }
+        }
     }
 
     fn routing(&self) -> Value {
@@ -403,13 +475,17 @@ mod tests {
     use crate::upstream::Upstream;
 
     async fn serve() -> SocketAddr {
+        serve_stats(Stats::new(vec!["a.example".into()], 10, 10)).await
+    }
+
+    async fn serve_stats(stats: Stats) -> SocketAddr {
         let cfg = Config::default();
         let resolver = Arc::new(Resolver::new(
             Upstream::new(&cfg.upstream).unwrap(),
             None,
             &cfg.cache,
         ));
-        let stats = Arc::new(Stats::new(vec!["a.example".into()], 10, 10));
+        let stats = Arc::new(stats);
         let web = Web::new(
             &cfg.admin,
             Credentials {
@@ -518,6 +594,84 @@ mod tests {
             get(addr, "/api/status", &cookie)
                 .await
                 .starts_with("HTTP/1.1 401")
+        );
+    }
+
+    async fn send_bytes(addr: SocketAddr, head: String, body: &[u8]) -> (String, Vec<u8>) {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(head.as_bytes()).await.unwrap();
+        s.write_all(body).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let body = out.split_off(end);
+        (String::from_utf8(out).unwrap(), body)
+    }
+
+    fn upload_head(cookie: &str, content_type: &str, length: usize) -> String {
+        format!(
+            "POST /api/backup HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\
+             Content-Type: {content_type}\r\nContent-Length: {length}\r\n\r\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn backups_export_and_import_back() {
+        let db = crate::store::testutil::TestDb::new();
+        let store = db.open();
+        let stats = Stats::new(vec!["a.example".into()], 10, 10)
+            .with_store(store.clone())
+            .unwrap();
+        let addr = serve_stats(stats).await;
+        let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
+
+        let status = get(addr, "/api/status", &cookie).await;
+        assert!(status.contains("\"retention_days\":15"), "{status}");
+        let get_backup = format!("GET /api/backup HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n");
+        let (head, backup) = send_bytes(addr, get_backup, b"").await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.contains("content-disposition: attachment"));
+        assert!(backup.starts_with(b"SQLite format 3\0"));
+
+        let octet = "application/octet-stream";
+        let (head, _) = send_bytes(addr, upload_head(&cookie, octet, backup.len()), &backup).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (head, body) = send_bytes(addr, upload_head(&cookie, octet, 4), b"junk").await;
+        assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+        assert!(String::from_utf8_lossy(&body).contains("not a SQLite database"));
+
+        let (head, _) = send_bytes(addr, upload_head("", octet, 4), b"junk").await;
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+        let (head, _) = send_bytes(
+            addr,
+            upload_head(&cookie, "multipart/form-data", 4),
+            b"junk",
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 415"), "{head}");
+        let leftovers = std::fs::read_dir(&db.dir).unwrap().filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".import-")
+        });
+        assert_eq!(leftovers.count(), 0, "uploads are removed");
+    }
+
+    #[tokio::test]
+    async fn without_storage_there_is_no_backup() {
+        let addr = serve().await;
+        let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
+        assert!(
+            get(addr, "/api/backup", &cookie)
+                .await
+                .starts_with("HTTP/1.1 409")
+        );
+        assert!(
+            get(addr, "/api/status", &cookie)
+                .await
+                .contains("\"storage\":null")
         );
     }
 

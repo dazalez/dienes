@@ -24,6 +24,21 @@ data:
 
     [forwarder]
     proxy = "gluetun.vpn:8888"
+
+    [storage]
+    path = "/data/dienes.sqlite"
+---
+# The SQLite file of [storage]: probe verdicts and the web UI's history.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dienes-data
+  namespace: dienes
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
 ---
 # Optional: credentials of the HTTP proxy, and the login of the web UI (with [admin] enabled = true
 # in the ConfigMap).
@@ -46,13 +61,11 @@ metadata:
   labels:
     app.kubernetes.io/name: dienes
 spec:
-  # A single instance: caches and the route table live in memory.
+  # A single instance: caches and the route table live in memory, and the SQLite file takes one
+  # process at a time, so the old pod stops before the new one starts.
   replicas: 1
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: dienes
@@ -63,6 +76,8 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        # The distroless nonroot user owns the data volume.
+        fsGroup: 65532
         sysctls:
           - name: net.ipv4.ip_unprivileged_port_start
             value: "0"
@@ -96,10 +111,15 @@ spec:
             - name: config
               mountPath: /etc/dienes
               readOnly: true
+            - name: data
+              mountPath: /data
       volumes:
         - name: config
           configMap:
             name: dienes
+        - name: data
+          persistentVolumeClaim:
+            claimName: dienes-data
 ---
 # UDP and TCP on the same address: two Services sharing it.
 apiVersion: v1

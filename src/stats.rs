@@ -1,22 +1,27 @@
 //! What the admin UI shows, built in the background: time series from snapshots of the
 //! process-wide counters, the query log and its top lists from query events, and the log of
-//! forwarded connections. Nothing here runs on the DNS path.
+//! forwarded connections. Nothing here runs on the DNS path. With a `Store`, everything is also
+//! written to it and read back at start, and the query log is read from it.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use anyhow::Result;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::events::QueryEvent;
 use crate::metrics::{Counters, DnsPath, METRICS, PATHS, Protocol, Transport};
 use crate::policy::Decision;
+use crate::store::Store;
 use crate::wire;
 
 /// Interval between two snapshots of the counters.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(10);
+/// Step (s) and length of the time series behind the 1 h, 24 h and 30 d ranges.
+pub const SERIES: [(u64, usize); 3] = [(SAMPLE_EVERY.as_secs(), 360), (60, 1_440), (3_600, 720)];
 /// Width of the buckets the top lists are counted in, and how many are kept (24 h).
 const TALLY_SECS: u64 = 600;
 const TALLIES: usize = 144;
@@ -91,6 +96,10 @@ impl Series {
         }
     }
 
+    fn last(&self) -> Option<(u64, u64, Counters)> {
+        self.points.back().map(|(t, c)| (self.step, *t, *c))
+    }
+
     fn since(&self, from: u64) -> impl Iterator<Item = &(u64, Counters)> {
         self.points
             .iter()
@@ -121,7 +130,7 @@ pub struct QueryRecord {
     pub addresses: Vec<Ipv4Addr>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct QueryFilter {
     /// Part of the name, or the client address.
     pub search: Option<String>,
@@ -186,13 +195,14 @@ fn count_capped(map: &mut HashMap<Box<str>, u64>, name: &str, other: &mut u64) {
 
 struct QueryLog {
     next_id: u64,
+    /// Queries kept in memory; 0 when they are read from the store.
     capacity: usize,
     recent: VecDeque<QueryRecord>,
     tallies: VecDeque<Tally>,
 }
 
 impl QueryLog {
-    fn push(&mut self, record: QueryRecord) {
+    fn count(&mut self, record: &QueryRecord) {
         let bucket = record.at / 1000 / TALLY_SECS * TALLY_SECS;
         if self.tallies.back().is_none_or(|t| t.start != bucket) {
             if self.tallies.len() == TALLIES {
@@ -205,7 +215,13 @@ impl QueryLog {
         }
         let affected = !matches!(record.decision, "untouched" | "kept");
         if let Some(tally) = self.tallies.back_mut() {
-            tally.count(&record, affected);
+            tally.count(record, affected);
+        }
+    }
+
+    fn remember(&mut self, record: QueryRecord) {
+        if self.capacity == 0 {
+            return;
         }
         if self.recent.len() == self.capacity {
             self.recent.pop_front();
@@ -328,6 +344,7 @@ pub struct Stats {
     query_log: Option<Mutex<QueryLog>>,
     series: Mutex<[Series; 3]>,
     connections: Mutex<ConnectionLog>,
+    store: Option<Arc<Store>>,
 }
 
 impl Stats {
@@ -344,18 +361,68 @@ impl Stats {
                     tallies: VecDeque::new(),
                 })
             }),
-            series: Mutex::new([
-                Series::new(SAMPLE_EVERY.as_secs(), 360),
-                Series::new(60, 1_440),
-                Series::new(3_600, 720),
-            ]),
+            series: Mutex::new(SERIES.map(|(step, capacity)| Series::new(step, capacity))),
             connections: Mutex::new(ConnectionLog {
                 next_id: 1,
                 capacity: connection_log_size.max(1),
                 active: HashMap::new(),
                 recent: VecDeque::new(),
             }),
+            store: None,
         }
+    }
+
+    /// Writes everything to `store` from now on, after reading back what it holds.
+    pub fn with_store(mut self, store: Arc<Store>) -> Result<Self> {
+        if let Some(log) = &self.query_log {
+            log.lock().unwrap().capacity = 0;
+        }
+        self.store = Some(store);
+        self.reload()?;
+        Ok(self)
+    }
+
+    /// Replaces what is in memory with what the store holds.
+    pub fn reload(&self) -> Result<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let (last_query, last_connection) = store.last_ids()?;
+        let points = store.points()?;
+        {
+            let mut series = self.series.lock().unwrap();
+            for s in series.iter_mut() {
+                s.points.clear();
+            }
+            for (step, t, counters) in points {
+                if let Some(s) = series.iter_mut().find(|s| s.step == step) {
+                    if s.points.len() == s.capacity {
+                        s.points.pop_front();
+                    }
+                    s.points.push_back((t, counters));
+                }
+            }
+        }
+        if let Some(log) = &self.query_log {
+            let now = unix_secs(SystemTime::now());
+            let from = now.saturating_sub(TALLY_SECS * TALLIES as u64) * 1000;
+            let records = store.queries_since(from)?;
+            let mut log = log.lock().unwrap();
+            log.next_id = last_query + 1;
+            log.tallies.clear();
+            for record in &records {
+                log.count(record);
+            }
+        }
+        let mut connections = self.connections.lock().unwrap();
+        let recent = store.recent_connections(connections.capacity)?;
+        connections.next_id = connections.next_id.max(last_connection + 1);
+        connections.recent = recent.into();
+        Ok(())
+    }
+
+    pub fn store(&self) -> Option<&Arc<Store>> {
+        self.store.as_ref()
     }
 
     pub fn uptime(&self) -> Duration {
@@ -384,8 +451,12 @@ impl Stats {
     }
 
     fn record_counters(&self, now: u64, delta: &Counters) {
-        for series in self.series.lock().unwrap().iter_mut() {
-            series.record(now, delta);
+        let mut series = self.series.lock().unwrap();
+        for s in series.iter_mut() {
+            s.record(now, delta);
+        }
+        if let Some(store) = &self.store {
+            store.save_points(series.iter().filter_map(Series::last).collect());
         }
     }
 
@@ -393,20 +464,30 @@ impl Stats {
     pub async fn collect(self: Arc<Self>, mut rx: mpsc::Receiver<QueryEvent>) {
         let mut batch = Vec::with_capacity(EVENT_BATCH);
         while rx.recv_many(&mut batch, EVENT_BATCH).await > 0 {
-            self.store(batch.drain(..));
+            self.log_events(batch.drain(..));
         }
     }
 
-    fn store(&self, events: impl Iterator<Item = QueryEvent>) {
+    fn log_events(&self, events: impl Iterator<Item = QueryEvent>) {
         let Some(log) = &self.query_log else {
             return;
         };
-        let records: Vec<_> = events.map(|ev| self.record_of(&ev)).collect();
-        let mut log = log.lock().unwrap();
-        for mut record in records {
-            record.id = log.next_id;
-            log.next_id += 1;
-            log.push(record);
+        let mut records: Vec<_> = events.map(|ev| self.record_of(&ev)).collect();
+        {
+            let mut log = log.lock().unwrap();
+            for record in &mut records {
+                record.id = log.next_id;
+                log.next_id += 1;
+                log.count(record);
+            }
+            if self.store.is_none() {
+                for record in records.drain(..) {
+                    log.remember(record);
+                }
+            }
+        }
+        if let Some(store) = &self.store {
+            store.add_queries(records);
         }
     }
 
@@ -448,13 +529,16 @@ impl Stats {
     }
 
     /// Newest first.
-    pub fn queries(&self, filter: &QueryFilter) -> QueryPage {
+    pub async fn queries(&self, filter: QueryFilter) -> Result<QueryPage> {
         let Some(log) = &self.query_log else {
-            return QueryPage {
+            return Ok(QueryPage {
                 total: 0,
                 items: Vec::new(),
-            };
+            });
         };
+        if let Some(store) = self.store.clone() {
+            return tokio::task::spawn_blocking(move || store.queries(&filter)).await?;
+        }
         let log = log.lock().unwrap();
         let mut total = 0;
         let mut items = Vec::with_capacity(filter.limit);
@@ -464,7 +548,7 @@ impl Stats {
             }
             total += 1;
         }
-        QueryPage { total, items }
+        Ok(QueryPage { total, items })
     }
 
     pub fn overview(&self, range: Range) -> Overview {
@@ -554,8 +638,15 @@ impl Stats {
             record.duration_ms = Some(opened.elapsed().as_millis() as u64);
             record.bytes_to_server = to_server;
             record.bytes_to_client = to_client;
-            log.finish(record);
+            self.finish(&mut log, record);
         }
+    }
+
+    fn finish(&self, log: &mut ConnectionLog, record: ConnectionRecord) {
+        if let Some(store) = &self.store {
+            store.add_connection(record.clone());
+        }
+        log.finish(record);
     }
 
     pub fn connection_rejected(
@@ -568,7 +659,7 @@ impl Stats {
         let mut log = self.connections.lock().unwrap();
         let id = log.next_id;
         log.next_id += 1;
-        log.finish(ConnectionRecord {
+        let record = ConnectionRecord {
             id,
             started: unix_millis(SystemTime::now()),
             client,
@@ -580,7 +671,8 @@ impl Stats {
             duration_ms: None,
             bytes_to_server: 0,
             bytes_to_client: 0,
-        });
+        };
+        self.finish(&mut log, record);
     }
 
     /// Newest first.
@@ -693,14 +785,17 @@ mod tests {
         Stats::new(vec!["a.example".into(), "b.example".into()], log, 4)
     }
 
-    #[test]
-    fn records_explain_the_answer() {
+    #[tokio::test]
+    async fn records_explain_the_answer() {
         let s = stats(10);
-        s.store([event("www.example.com", [10, 0, 0, 1], Decision::Rerouted)].into_iter());
-        let page = s.queries(&QueryFilter {
-            limit: 10,
-            ..Default::default()
-        });
+        s.log_events([event("www.example.com", [10, 0, 0, 1], Decision::Rerouted)].into_iter());
+        let page = s
+            .queries(QueryFilter {
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         let r = &page.items[0];
         assert_eq!((r.id, &*r.name, r.qtype), (1, "www.example.com", 1));
         assert_eq!(
@@ -712,8 +807,8 @@ mod tests {
         assert_eq!(r.addresses, [Ipv4Addr::new(192, 0, 2, 1)]);
     }
 
-    #[test]
-    fn the_log_is_bounded_newest_first_and_filtered() {
+    #[tokio::test]
+    async fn the_log_is_bounded_newest_first_and_filtered() {
         let s = stats(3);
         let events = (0..5).map(|i| {
             let decision = if i % 2 == 0 {
@@ -723,33 +818,42 @@ mod tests {
             };
             event(&format!("n{i}.example"), [10, 0, 0, i], decision)
         });
-        s.store(events);
-        let all = s.queries(&QueryFilter {
-            limit: 2,
-            ..Default::default()
-        });
+        s.log_events(events);
+        let all = s
+            .queries(QueryFilter {
+                limit: 2,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         assert_eq!(all.total, 3);
         let names: Vec<_> = all.items.iter().map(|r| &*r.name).collect();
         assert_eq!(names, ["n4.example", "n3.example"]);
 
-        let rerouted = s.queries(&QueryFilter {
-            decision: Some("rerouted".into()),
-            limit: 10,
-            ..Default::default()
-        });
+        let rerouted = s
+            .queries(QueryFilter {
+                decision: Some("rerouted".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         assert_eq!(rerouted.total, 1);
-        let by_client = s.queries(&QueryFilter {
-            search: Some("10.0.0.2".into()),
-            limit: 10,
-            ..Default::default()
-        });
+        let by_client = s
+            .queries(QueryFilter {
+                search: Some("10.0.0.2".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         assert_eq!(by_client.items[0].name.as_ref(), "n2.example");
     }
 
     #[test]
     fn tops_count_names_clients_and_affected_names() {
         let s = stats(100);
-        s.store(
+        s.log_events(
             [
                 event("a.example", [10, 0, 0, 1], Decision::Untouched),
                 event("a.example", [10, 0, 0, 1], Decision::Untouched),
@@ -766,16 +870,18 @@ mod tests {
         assert_eq!(tops.qtypes[0].count, 3);
     }
 
-    #[test]
-    fn without_the_query_log_nothing_is_kept() {
+    #[tokio::test]
+    async fn without_the_query_log_nothing_is_kept() {
         let s = stats(0);
-        s.store([event("a.example", [10, 0, 0, 1], Decision::Untouched)].into_iter());
+        s.log_events([event("a.example", [10, 0, 0, 1], Decision::Untouched)].into_iter());
         assert!(!s.query_log_enabled());
         assert_eq!(
-            s.queries(&QueryFilter {
+            s.queries(QueryFilter {
                 limit: 10,
                 ..Default::default()
             })
+            .await
+            .unwrap()
             .total,
             0
         );
@@ -841,16 +947,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn with_a_store_everything_is_read_back_after_a_restart() {
+        let db = crate::store::testutil::TestDb::new();
+        let store = db.open();
+        let client = IpAddr::from([10, 0, 0, 1]);
+        let delta = Counters {
+            forwarded: 2,
+            ..Counters::default()
+        };
+        {
+            let s = stats(10).with_store(store.clone()).unwrap();
+            s.log_events(
+                [
+                    event("a.example", [10, 0, 0, 1], Decision::Rerouted),
+                    event("b.example", [10, 0, 0, 2], Decision::Untouched),
+                ]
+                .into_iter(),
+            );
+            s.record_counters(unix_secs(SystemTime::now()), &delta);
+            s.connection_rejected(client, Protocol::Http, None, "busy");
+            store.flush();
+        }
+
+        let s = stats(10).with_store(store.clone()).unwrap();
+        let page = s
+            .queries(QueryFilter {
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items[0].name.as_ref(), "b.example");
+        let overview = s.overview(Range::Hour);
+        assert_eq!(overview.totals.forwarded, 2);
+        let tops = overview.tops.unwrap();
+        assert_eq!(tops.affected[0].key.as_ref(), "a.example");
+        assert_eq!(s.connections().recent[0].reason, Some("busy"));
+
+        s.log_events([event("c.example", [10, 0, 0, 3], Decision::Kept)].into_iter());
+        store.flush();
+        let page = s
+            .queries(QueryFilter {
+                limit: 1,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.items[0].id, 3, "ids continue");
+    }
+
+    #[tokio::test]
     async fn events_flow_from_the_recorder_to_the_log() {
         let s = Arc::new(stats(10));
         let (recorder, rx) = Recorder::channel(16);
         tokio::spawn(s.clone().collect(rx));
         recorder.record(event("a.example", [10, 0, 0, 1], Decision::Kept));
         for _ in 0..100 {
-            if s.queries(&QueryFilter {
+            if s.queries(QueryFilter {
                 limit: 1,
                 ..Default::default()
             })
+            .await
+            .unwrap()
             .total
                 == 1
             {

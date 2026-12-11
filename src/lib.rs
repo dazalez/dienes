@@ -19,6 +19,7 @@ pub mod server;
 pub mod singleflight;
 pub mod sniff;
 pub mod stats;
+pub mod store;
 pub mod upstream;
 pub mod web;
 pub mod wire;
@@ -39,6 +40,7 @@ use crate::resolver::Resolver;
 use crate::routes::RouteTable;
 use crate::server::Server;
 use crate::stats::Stats;
+use crate::store::Store;
 use crate::upstream::Upstream;
 use crate::web::{Credentials, Sources, Web};
 
@@ -54,18 +56,25 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
         true => Some(Credentials::from_env()?),
         false => None,
     };
-    let stats = admin_ui.as_ref().map(|_| {
-        let log_size = if cfg.admin.query_log {
-            cfg.admin.query_log_size
-        } else {
-            0
-        };
-        Arc::new(Stats::new(
-            upstream.names(),
-            log_size,
-            cfg.admin.connection_log_size,
-        ))
-    });
+    let store = match &cfg.storage.path {
+        Some(path) => Some(Store::open(path, cfg.storage.retention_days)?),
+        None => None,
+    };
+    let stats = match &admin_ui {
+        Some(_) => {
+            let log_size = if cfg.admin.query_log {
+                cfg.admin.query_log_size
+            } else {
+                0
+            };
+            let stats = Stats::new(upstream.names(), log_size, cfg.admin.connection_log_size);
+            Some(Arc::new(match &store {
+                Some(store) => stats.with_store(store.clone())?,
+                None => stats,
+            }))
+        }
+        None => None,
+    };
     let (recorder, events) = match &stats {
         Some(s) if s.query_log_enabled() => {
             let (recorder, rx) = Recorder::channel(EVENT_QUEUE);
@@ -89,6 +98,9 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
                 proxy.clone(),
                 feed.clone(),
             )?;
+            if let Some(store) = &store {
+                policy.detector().persist_to(store.clone())?;
+            }
             let mut forwarder =
                 Forwarder::bind(&cfg.forwarder, routes.clone(), proxy.clone()).await?;
             if let Some(stats) = &stats {

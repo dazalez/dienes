@@ -34,6 +34,7 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/admin.rs` | HTTP listener: `/metrics`, `/healthz`, `/readyz` and, when enabled, the web UI |
 | `src/events.rs` | Fixed-size query events, queued without waiting for the admin UI |
 | `src/stats.rs` | Time series, query log, top lists and connection log of the admin UI (background only) |
+| `src/store.rs` | Optional SQLite persistence of the admin UI's history and the probe verdicts; backup export/import |
 | `src/web.rs` | Admin UI login, JSON API and the embedded single-page app |
 | `build.rs` | Embeds `web/dist` in the binary |
 | `web/` | Admin UI: Vue, Vite, naive-ui, ECharts; texts in `web/src/i18n/` (English and Spanish, same keys) |

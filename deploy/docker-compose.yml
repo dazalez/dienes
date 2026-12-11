@@ -30,6 +30,7 @@ services:
       net.ipv4.ip_unprivileged_port_start: 0
     volumes:
       - ./config.toml:/etc/dienes/config.toml:ro
+      - dienes-data:/data # [storage] path
     # environment:
     #   DIENES_PROXY_USERNAME: user
     #   DIENES_PROXY_PASSWORD: password
@@ -37,3 +38,6 @@ services:
     #   DIENES_ADMIN_USERNAME: admin
     #   DIENES_ADMIN_PASSWORD: change-me-please
     restart: unless-stopped
+
+volumes:
+  dienes-data:

@@ -174,7 +174,9 @@ Status: ✅ implemented · ⏳ pending.
   proxy it counts as blocked.
 - **4d Verdict cache** ✅: IP → {reachable | blocked | down} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min).
   Re-probed in the background after 80 % of its lifetime. Verdicts taken before a block started or ended (a feed
-  status change) are discarded.
+  status change) are discarded. With `[storage] path`, verdicts are also written to the database and read back at
+  start with their remaining lifetime; the first feed refresh after a restart that finds a block active discards
+  them, as any status change does.
 
 ### [5] Policy engine ✅
 For each IP in an A response:
@@ -267,6 +269,23 @@ Nothing it shows costs the DNS path anything it has to wait for:
 - **State:** the route table, the cached verdicts, each feed list (freshness, entries, last error) and the proxy
   are read when a page asks for them.
 
+#### Persistence ✅
+Optional (`[storage] path`): an embedded SQLite file (`rusqlite` with SQLite compiled in) that keeps the time series,
+the query log, the forwarded connections and the probe verdicts across restarts. It is never on the DNS path:
+- **Writes** are queued with `try_send` (dropped and counted when the queue is full, like query events) to a thread
+  that applies them in one transaction per batch, in WAL mode with `synchronous = NORMAL`: a crash loses at most the
+  last batches. Every series point is upserted after each 10 s sample.
+- **Reads** go through a second, read-only connection. With the database, the query log page reads from it (no
+  copy in memory, `query_log_size` does not apply); the series, the top lists (rebuilt from the last 24 h of
+  queries), the last `connection_log_size` connections and the verdicts are read back at start.
+- **Retention:** every hour, queries and connections older than `retention_days` (15) are deleted, as are expired
+  verdicts and series points beyond their range.
+- **Backup:** `GET /api/backup` streams a compacted copy (`VACUUM INTO` a temporary file next to the database).
+  `POST /api/backup` takes an `application/octet-stream` body (a type a cross-site page cannot send without a
+  preflight), written to disk only for a logged-in session; the file must be a dienes database (`application_id`)
+  of a schema version this binary reads and pass `quick_check`. Its contents then replace the database's through
+  SQLite's backup API, and the series, top lists, connections and verdicts are read again.
+
 ## Configuration
 
 A TOML file (`--config PATH` or the `DIENES_CONFIG` variable); every field has a default. See
@@ -287,6 +306,7 @@ from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`, never from the file. S
 | SNI | Minimal in-house ClientHello parser |
 | Forwarder | `tokio::net` + bidirectional copy |
 | Admin UI | Vue, Vite, naive-ui and ECharts, embedded with `include_bytes!` by `build.rs`; JSON through `serde_json` |
+| Persistence | SQLite through `rusqlite` (`bundled`: compiled in, no system library; `backup` for imports) |
 | Image | Web UI built with Node, release build on Debian, run on distroless `cc` as non-root, with root certificates |
 
 ## Latency budget (indicative)
@@ -307,8 +327,9 @@ To reduce the last item: a WireGuard VPN and a nearby exit server.
 - Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes.
 - With a DNS server in front, a decision change takes at most the served TTL to show (60 s for rerouted answers),
   provided that server has no optimistic caching or forced minimum TTL.
-- Single instance: state (caches, route table, the admin UI's series and logs) lives in process memory and is lost on
-  restart.
+- Single instance: state (caches, route table) lives in process memory and is lost on restart; so do the admin UI's
+  series and logs and the probe verdicts, unless `[storage] path` is set. The SQLite file must be on a local disk
+  (not NFS) and used by one process at a time.
 - The block feed may go down or change format; probing keeps working without it.
 - Outside an active block, the first query for an IP blocked by the ISP but missing from the feed gets the real IP;
   its background probe fixes the following queries. Names in `domains` are always probed synchronously instead.

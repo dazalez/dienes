@@ -5,6 +5,8 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 pub use crate::policy::Decision;
 pub use crate::resolver::Transport;
 
@@ -79,7 +81,7 @@ impl Histogram {
 
 /// Every counter at one point in time; the admin UI builds its time series from the differences
 /// between snapshots, so the hot path pays nothing for them.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
     pub queries: [u64; PATHS.len()],
     pub decisions: [u64; Decision::ALL.len()],

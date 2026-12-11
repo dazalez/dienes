@@ -12,3 +12,7 @@ type = "ips"
 [forwarder]
 # gluetun's HTTP proxy (HTTPPROXY=on). In Kubernetes, use its Service name instead.
 proxy = "gluetun:8888"
+
+[storage]
+# Keeps the probe verdicts and, with [admin] enabled, the web UI's history across restarts.
+path = "/data/dienes.sqlite"

@@ -2,10 +2,11 @@
 //! and, when enabled, the web administration UI and its API (see `web.rs`).
 
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, info};
@@ -15,6 +16,10 @@ use crate::web::Web;
 
 const MAX_REQUEST_HEAD: usize = 8 * 1024;
 const MAX_REQUEST_BODY: usize = 16 * 1024;
+const MAX_UPLOAD: u64 = 4 << 30;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Time to upload or download a backup, after the request head arrived.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(900);
 
 pub struct Admin {
     listener: TcpListener,
@@ -27,6 +32,8 @@ pub struct Request {
     pub query: String,
     headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The body of an accepted upload, written to disk instead of `body`.
+    pub upload: Option<TempFile>,
 }
 
 impl Request {
@@ -53,6 +60,8 @@ pub struct Response {
     pub content_type: &'static str,
     pub headers: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
+    /// Sent in place of `body`, then removed.
+    pub file: Option<TempFile>,
 }
 
 impl Response {
@@ -62,6 +71,14 @@ impl Response {
             content_type,
             headers: Vec::new(),
             body: body.into(),
+            file: None,
+        }
+    }
+
+    pub fn with_file(self, file: TempFile) -> Self {
+        Self {
+            file: Some(file),
+            ..self
         }
     }
 
@@ -73,6 +90,37 @@ impl Response {
         self.headers.push((name, value));
         self
     }
+}
+
+/// A file removed when dropped.
+#[derive(Debug)]
+pub struct TempFile(PathBuf);
+
+impl TempFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What follows the head of a request.
+enum Body {
+    Read,
+    Upload {
+        received: Vec<u8>,
+        length: u64,
+        to: PathBuf,
+    },
+    Refused(Response),
 }
 
 impl Admin {
@@ -113,9 +161,7 @@ impl Admin {
                 Ok((stream, _)) => {
                     let web = self.web.clone();
                     tokio::spawn(async move {
-                        let answered =
-                            tokio::time::timeout(Duration::from_secs(5), respond(stream, web));
-                        if let Ok(Err(e)) = answered.await {
+                        if let Err(e) = respond(stream, web).await {
                             debug!(error = %e, "admin request failed");
                         }
                     });
@@ -127,26 +173,73 @@ impl Admin {
 }
 
 async fn respond(mut stream: TcpStream, web: Option<Arc<Web>>) -> Result<()> {
-    let Some(request) = read_request(&mut stream).await? else {
+    let read = tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut stream, web.as_deref()));
+    let Some((mut request, body)) = read.await.context("request timed out")?? else {
         return Ok(());
     };
-    let response = match (request.method.as_str(), request.path.as_str()) {
+    let transfer = async {
+        let response = match body {
+            Body::Read => route(&request, web.as_deref()).await,
+            Body::Refused(response) => response,
+            Body::Upload {
+                received,
+                length,
+                to,
+            } => {
+                request.upload = Some(receive(&mut stream, received, length, to).await?);
+                route(&request, web.as_deref()).await
+            }
+        };
+        send(&mut stream, &request, response).await
+    };
+    tokio::time::timeout(TRANSFER_TIMEOUT, transfer)
+        .await
+        .context("transfer timed out")?
+}
+
+async fn route(request: &Request, web: Option<&Web>) -> Response {
+    match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/metrics") => {
             Response::new("200 OK", "text/plain; version=0.0.4", METRICS.render())
         }
         ("GET", "/healthz") => Response::text("200 OK", "ok\n"),
         ("GET", "/readyz") if METRICS.is_ready() => Response::text("200 OK", "ready\n"),
         ("GET", "/readyz") => Response::text("503 Service Unavailable", "starting\n"),
-        _ => match &web {
-            Some(web) => web.handle(&request).await,
+        _ => match web {
+            Some(web) => web.handle(request).await,
             None => Response::text("404 Not Found", "not found\n"),
         },
+    }
+}
+
+/// Writes the rest of an upload to `to`.
+async fn receive(
+    stream: &mut TcpStream,
+    mut received: Vec<u8>,
+    length: u64,
+    to: PathBuf,
+) -> Result<TempFile> {
+    let file = TempFile::new(to);
+    let mut out = tokio::fs::File::create(file.path()).await?;
+    received.truncate(length.min(received.len() as u64) as usize);
+    out.write_all(&received).await?;
+    let rest = length - received.len() as u64;
+    let copied = tokio::io::copy(&mut (&mut *stream).take(rest), &mut out).await?;
+    if copied < rest {
+        bail!("upload cut short");
+    }
+    out.sync_all().await?;
+    Ok(file)
+}
+
+async fn send(stream: &mut TcpStream, request: &Request, response: Response) -> Result<()> {
+    let length = match &response.file {
+        Some(file) => tokio::fs::metadata(file.path()).await?.len(),
+        None => response.body.len() as u64,
     };
     let mut head = format!(
-        "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n",
-        response.status,
-        response.content_type,
-        response.body.len()
+        "HTTP/1.1 {}\r\ncontent-type: {}\r\ncontent-length: {length}\r\nconnection: close\r\n",
+        response.status, response.content_type,
     );
     for (name, value) in &response.headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -154,14 +247,24 @@ async fn respond(mut stream: TcpStream, web: Option<Arc<Web>>) -> Result<()> {
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).await?;
     if request.method != "HEAD" {
-        stream.write_all(&response.body).await?;
+        match &response.file {
+            Some(file) => {
+                let mut file = tokio::fs::File::open(file.path()).await?;
+                tokio::io::copy(&mut file, stream).await?;
+            }
+            None => stream.write_all(&response.body).await?,
+        }
     }
     stream.shutdown().await?;
     Ok(())
 }
 
-/// `None` when the client closed or sent more than the limits allow.
-async fn read_request(stream: &mut TcpStream) -> Result<Option<Request>> {
+/// `None` when the client closed or sent more than the limits allow. The body of an upload
+/// is left to be received.
+async fn read_request(
+    stream: &mut TcpStream,
+    web: Option<&Web>,
+) -> Result<Option<(Request, Body)>> {
     let mut buf = Vec::with_capacity(512);
     let head_end = loop {
         if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -184,25 +287,47 @@ async fn read_request(stream: &mut TcpStream) -> Result<Option<Request>> {
     let length = headers
         .iter()
         .find(|(n, _)| n == "content-length")
-        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .and_then(|(_, v)| v.parse::<u64>().ok())
         .unwrap_or(0);
+    let mut request = Request {
+        method,
+        path: path.to_owned(),
+        query: query.to_owned(),
+        headers,
+        body: Vec::new(),
+        upload: None,
+    };
+    let mut body = buf.split_off(head_end);
+    match web.and_then(|w| w.upload_target(&request)) {
+        Some(Ok(_)) if length > MAX_UPLOAD => {
+            let refused = Response::text("413 Content Too Large", "too large\n");
+            return Ok(Some((request, Body::Refused(refused))));
+        }
+        Some(Ok(to)) => {
+            return Ok(Some((
+                request,
+                Body::Upload {
+                    received: body,
+                    length,
+                    to,
+                },
+            )));
+        }
+        Some(Err(refused)) => return Ok(Some((request, Body::Refused(refused)))),
+        None => {}
+    }
+    let length = length as usize;
     if length > MAX_REQUEST_BODY {
         return Ok(None);
     }
-    let mut body = buf.split_off(head_end);
     while body.len() < length {
         if stream.read_buf(&mut body).await? == 0 {
             return Ok(None);
         }
     }
     body.truncate(length);
-    Ok(Some(Request {
-        method,
-        path: path.to_owned(),
-        query: query.to_owned(),
-        headers,
-        body,
-    }))
+    request.body = body;
+    Ok(Some((request, Body::Read)))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -271,6 +396,7 @@ mod tests {
             query: "q=a%2Eb+c&x=%zz&y=%4".into(),
             headers: Vec::new(),
             body: Vec::new(),
+            upload: None,
         };
         assert_eq!(request.param("q").as_deref(), Some("a.b c"));
         assert_eq!(request.param("x").as_deref(), Some("%zz"));

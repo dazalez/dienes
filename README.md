@@ -72,6 +72,7 @@ Log verbosity is controlled with `RUST_LOG` (default `info`).
   [`deploy/config.toml`](deploy/config.toml).
 - **Kubernetes:** [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml), a single replica behind `LoadBalancer`
   Services sharing one address, with probes on `/readyz` and `/healthz`.
+- Both keep `[storage]` (the SQLite file) on a volume mounted at `/data`, owned by the image's non-root user.
 
 Then point your DNS server at dienes and go through the
 [deployment checklist](docs/architecture.md#checking-a-deployment).
@@ -97,11 +98,18 @@ With `[admin] enabled = true`, the same port also serves a web UI in English and
   the policy did (kept, filtered, substituted, rerouted…) and why (a feed, a probe, a cached verdict…).
 - **Rerouting:** the route table, open tunnels and recent forwarded or rejected connections.
 - **Detector:** block feeds, proxy health and cached probe verdicts.
+- **Backup:** size of the database and buttons to export it or import a previous export (with `[storage] path`).
 
 The query log and the top lists need `[admin] query_log = true`: DNS queries are private, so they are not kept by
-default. Everything lives in memory, and nothing is added to the time a query waits: time series come from
+default. Nothing is added to the time a query waits: time series come from
 snapshots of the counters, and query events are queued without waiting (measured: +0.2 µs per cache hit with the
-query log on). The login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or
+query log on).
+
+Everything lives in memory unless `[storage] path` names a SQLite file: then the time series, the query log, the
+forwarded connections and the probe verdicts survive restarts, queries and connections are kept for
+`retention_days` (15 by default), and the **Backup** page downloads the whole file or replaces its contents with a
+previous download. Expect about 150 bytes per logged query on disk (20 000 queries a day for 15 days: ~45 MB). The
+login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or
 behind an HTTPS reverse proxy.
 
 ## Configuration
@@ -118,6 +126,7 @@ default value:
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
 | `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
 | `[admin]` | Web administration UI (served on the `[metrics]` address), query log and its size, login lifetime |
+| `[storage]` | SQLite file that keeps the web UI's history and the probe verdicts across restarts, and how many days of queries it keeps |
 
 Since 0.2.0 the block feeds live in `[[reroute.feeds]]` with a declared `type`, and the old `[feed]` section is
 rejected: move each URL of `[feed] urls` to its own `[[reroute.feeds]]` with `type = "ips"`, and `refresh_secs`,
@@ -154,6 +163,8 @@ Each step is delivered working and tested before the next one starts.
    rerouting through the proxy.
 7. [x] **Web administration:** a login-protected web UI served by dienes, with time series, an opt-in query log that
    explains how each answer was decided, the route table, forwarded connections and the detector's state.
+8. [x] **Persistence:** an optional embedded SQLite file keeps the web UI's history and the probe verdicts across
+   restarts, with export and import from the web UI for backups.
 
 Smaller pending items:
 

@@ -121,7 +121,7 @@ function tag(info) {
 
 const columns = computed(() => [
   { type: "expand", renderExpand: (row) => h(QueryFlow, { query: row }) },
-  { title: t("queries.columns.time"), key: "at", width: 110, render: (row) => h("span", { class: "numeric" }, time(row.at)) },
+  { title: t("queries.columns.time"), key: "at", width: 170, render: (row) => h("span", { class: "numeric" }, time(row.at, { day: true })) },
   { title: t("queries.columns.client"), key: "client", width: 140, render: (row) => h("span", { class: "mono" }, row.client) },
   {
     title: t("queries.columns.name"),

@@ -1,5 +1,5 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -14,6 +14,7 @@ pub struct Config {
     pub forwarder: ForwarderConfig,
     pub metrics: MetricsConfig,
     pub admin: AdminConfig,
+    pub storage: StorageConfig,
 }
 
 impl Config {
@@ -323,7 +324,7 @@ pub struct AdminConfig {
     /// Keeps every query (name, client and what was done with it) for the query log and the
     /// top lists. Off by default: DNS queries are private.
     pub query_log: bool,
-    /// Queries kept in memory for the query log.
+    /// Queries kept in memory for the query log, when there is no `[storage] path`.
     pub query_log_size: usize,
     /// Finished or rejected forwarded connections kept in memory.
     pub connection_log_size: usize,
@@ -339,6 +340,25 @@ impl Default for AdminConfig {
             query_log_size: 10_000,
             connection_log_size: 1_000,
             session_ttl_secs: 86_400,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    /// SQLite file keeping the admin UI's history and the probe verdicts across restarts. Without
+    /// it everything is kept in memory only.
+    pub path: Option<PathBuf>,
+    /// Days of logged queries and forwarded connections kept in the file.
+    pub retention_days: u64,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            path: None,
+            retention_days: 15,
         }
     }
 }
@@ -425,6 +445,14 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/config.toml");
         let cfg = Config::load(Some(&path)).unwrap();
         assert!(cfg.reroute.redirect_ip.is_some() && cfg.forwarder.proxy.is_some());
+    }
+
+    #[test]
+    fn storage_is_off_unless_a_path_is_given() {
+        assert!(Config::default().storage.path.is_none());
+        let cfg: Config = toml::from_str("[storage]\npath = \"/data/dienes.sqlite\"\n").unwrap();
+        assert_eq!(cfg.storage.path, Some(PathBuf::from("/data/dienes.sqlite")));
+        assert_eq!(cfg.storage.retention_days, 15);
     }
 
     #[test]

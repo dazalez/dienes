@@ -31,7 +31,7 @@ const steps = computed(() => {
     {
       title: `${qtype(q.qtype)} ${q.name || t("flow.unparsed")}`,
       content: t("flow.received", { transport: q.transport.toUpperCase(), client: q.client }),
-      time: time(q.at)
+      time: time(q.at, { day: true })
     }
   ]
 

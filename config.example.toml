@@ -111,9 +111,17 @@ enabled = false
 # Keep every query (name, client and what was done with it) for the query log and the top lists.
 # Off by default: DNS queries are private.
 query_log = false
-# Queries kept in memory for the query log.
+# Queries kept in memory for the query log, when there is no [storage] path.
 query_log_size = 10000
 # Finished or rejected forwarded connections kept in memory.
 connection_log_size = 1000
 # How long (s) a login lasts.
 session_ttl_secs = 86400
+
+[storage]
+# SQLite file that keeps the web UI's time series, query log and connections, and the probe
+# verdicts, across restarts; the web UI exports and imports it as a backup. Unset: everything is
+# kept in memory only. The directory must be writable.
+# path = "/data/dienes.sqlite"
+# Days of logged queries and forwarded connections kept in the file.
+retention_days = 15

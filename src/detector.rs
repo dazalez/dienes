@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use moka::Expiry;
@@ -16,6 +16,8 @@ use crate::metrics::METRICS;
 use crate::proxy::Proxy;
 use crate::ranges::{PrefixMap, Ranges};
 use crate::singleflight::SingleFlight;
+use crate::stats::unix_millis;
+use crate::store::{Store, StoredVerdict};
 
 /// Share of a verdict's lifetime after which a hit triggers a background re-probe.
 const REPROBE_AFTER: f64 = 0.8;
@@ -62,6 +64,15 @@ impl Cause {
 }
 
 impl Verdict {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "reachable" => Some(Self::Reachable),
+            "blocked" => Some(Self::Blocked),
+            "down" => Some(Self::Down),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Reachable => "reachable",
@@ -82,8 +93,9 @@ struct Decision {
 struct DecisionExpiry;
 
 impl Expiry<Ipv4Addr, Decision> for DecisionExpiry {
+    // A verdict read back from the store was reached before it was inserted.
     fn expire_after_create(&self, _: &Ipv4Addr, d: &Decision, _: Instant) -> Option<Duration> {
-        Some(d.ttl)
+        Some(d.ttl.saturating_sub(d.stored_at.elapsed()))
     }
 
     fn expire_after_update(
@@ -110,6 +122,7 @@ pub struct Detector {
     timeout: Duration,
     reachable_ttl: Duration,
     blocked_ttl: Duration,
+    store: OnceLock<Arc<Store>>,
 }
 
 impl Detector {
@@ -139,7 +152,43 @@ impl Detector {
             timeout: Duration::from_millis(cfg.probe_timeout_ms),
             reachable_ttl: Duration::from_secs(cfg.reachable_ttl_secs),
             blocked_ttl: Duration::from_secs(cfg.blocked_ttl_secs),
+            store: OnceLock::new(),
         })
+    }
+
+    /// Writes every verdict to `store` from now on, after reading back those still valid.
+    pub fn persist_to(&self, store: Arc<Store>) -> anyhow::Result<()> {
+        self.reload(&store)?;
+        let _ = self.store.set(store);
+        Ok(())
+    }
+
+    /// Replaces the cached verdicts with those in `store`.
+    pub fn reload(&self, store: &Store) -> anyhow::Result<()> {
+        let verdicts = store.verdicts()?;
+        self.decisions.invalidate_all();
+        let (now, now_instant) = (SystemTime::now(), Instant::now());
+        let feed_epoch = self.feed_epoch();
+        for v in verdicts {
+            let reached = UNIX_EPOCH + Duration::from_millis(v.stored_at);
+            let age = now.duration_since(reached).unwrap_or_default();
+            // Older than the system's uptime: too old to place on the monotonic clock.
+            let Some(stored_at) = now_instant.checked_sub(age) else {
+                continue;
+            };
+            if age < v.ttl {
+                self.decisions.insert(
+                    v.ip,
+                    Decision {
+                        verdict: v.verdict,
+                        stored_at,
+                        ttl: v.ttl,
+                        feed_epoch,
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn is_candidate(&self, ip: Ipv4Addr) -> bool {
@@ -264,6 +313,14 @@ impl Detector {
                 feed_epoch,
             },
         );
+        if let Some(store) = self.store.get() {
+            store.add_verdict(StoredVerdict {
+                ip,
+                verdict,
+                stored_at: unix_millis(SystemTime::now()),
+                ttl,
+            });
+        }
         METRICS.probed(verdict as usize);
         debug!(%ip, ?verdict, "probe verdict");
         verdict
@@ -477,6 +534,34 @@ mod tests {
         feed.refresh().await.unwrap();
         let (d, _l) = detector_with(Some(feed), None).await;
         assert_eq!(d.check(DOWN, true).await, Verdict::Blocked);
+    }
+
+    #[tokio::test]
+    async fn verdicts_outlive_a_restart_with_their_remaining_lifetime() {
+        let db = crate::store::testutil::TestDb::new();
+        let store = db.open();
+        let (d, _l) = loopback_detector().await;
+        d.persist_to(store.clone()).unwrap();
+        d.check(DOWN, false).await;
+        store.flush();
+        let now = unix_millis(SystemTime::now());
+        store.add_verdict(StoredVerdict {
+            ip: UP,
+            verdict: Verdict::Reachable,
+            stored_at: now - 100_000,
+            ttl: Duration::from_secs(1_000),
+        });
+        store.flush();
+
+        let (restarted, _l2) = loopback_detector().await;
+        restarted.persist_to(store).unwrap();
+        assert_eq!(restarted.known(DOWN), Some(Verdict::Blocked));
+        let up = restarted
+            .verdicts()
+            .into_iter()
+            .find(|(ip, ..)| *ip == UP)
+            .unwrap();
+        assert!(up.2 >= Duration::from_secs(100), "keeps its age");
     }
 
     #[tokio::test]

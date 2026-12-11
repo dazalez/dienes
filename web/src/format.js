@@ -103,9 +103,10 @@ export function ago(secs) {
   return t("common.ago", { time: duration(secs) })
 }
 
-export function time(ms) {
+/** `day`: show the date even for today. */
+export function time(ms, { day = false } = {}) {
   const d = new Date(ms)
-  const today = new Date().toDateString() === d.toDateString()
+  const today = !day && new Date().toDateString() === d.toDateString()
   const options = today
     ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
     : { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }

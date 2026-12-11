@@ -11,11 +11,12 @@ export function setUnauthorizedHandler(handler) {
   onUnauthorized = handler
 }
 
-async function request(method, path, body) {
+async function request(method, path, body, type = "application/json") {
+  const raw = type !== "application/json"
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined ? {} : { "Content-Type": type },
+    body: body === undefined || raw ? body : JSON.stringify(body),
     credentials: "same-origin"
   })
   const data = await response.json().catch(() => ({}))
@@ -33,5 +34,6 @@ export const api = {
     const query = params ? `?${new URLSearchParams(params)}` : ""
     return request("GET", path + query)
   },
-  post: (path, body) => request("POST", path, body)
+  post: (path, body) => request("POST", path, body),
+  upload: (path, file) => request("POST", path, file, "application/octet-stream")
 }
