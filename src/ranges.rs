@@ -10,12 +10,29 @@ pub struct Ranges {
 
 impl Ranges {
     pub fn parse<S: AsRef<str>>(cidrs: &[S]) -> Result<Self> {
-        let mut intervals = cidrs
+        let intervals = cidrs
             .iter()
             .map(|c| {
                 parse_cidr(c.as_ref()).with_context(|| format!("invalid range {:?}", c.as_ref()))
             })
             .collect::<Result<Vec<_>>>()?;
+        Ok(Self::from_intervals(intervals))
+    }
+
+    /// One address or CIDR range per line; blank lines and `#` comments are ignored. Returns
+    /// the set and the number of lines that could not be parsed.
+    pub fn from_lines(text: &str) -> (Self, usize) {
+        let mut invalid = 0;
+        let intervals = text
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or_default().trim())
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| parse_cidr(line).inspect_err(|_| invalid += 1).ok())
+            .collect();
+        (Self::from_intervals(intervals), invalid)
+    }
+
+    fn from_intervals(mut intervals: Vec<(u32, u32)>) -> Self {
         intervals.sort_unstable();
         let mut merged: Vec<(u32, u32)> = Vec::with_capacity(intervals.len());
         for (start, end) in intervals {
@@ -24,7 +41,11 @@ impl Ranges {
                 _ => merged.push((start, end)),
             }
         }
-        Ok(Self { intervals: merged })
+        Self { intervals: merged }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.intervals.is_empty()
     }
 
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
@@ -86,6 +107,17 @@ mod tests {
         assert!(Ranges::parse(&["10.0.0.0/33"]).is_err());
         assert!(Ranges::parse(&["10.0.0/8"]).is_err());
         assert!(Ranges::parse(&["::1/128"]).is_err());
+    }
+
+    #[test]
+    fn from_lines_skips_comments_and_bad_lines() {
+        let (r, invalid) =
+            Ranges::from_lines("# feed\n104.16.0.1\n\n  10.0.0.0/8  # lan\nnot-an-ip\n");
+        assert_eq!(invalid, 1);
+        assert!(r.contains(ip("104.16.0.1")));
+        assert!(r.contains(ip("10.1.2.3")));
+        assert!(!r.contains(ip("104.16.0.2")));
+        assert!(Ranges::from_lines("\n# nothing\n").0.is_empty());
     }
 
     #[test]

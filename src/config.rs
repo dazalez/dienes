@@ -12,6 +12,7 @@ pub struct Config {
     pub cache: CacheConfig,
     pub reroute: RerouteConfig,
     pub forwarder: ForwarderConfig,
+    pub feed: FeedConfig,
 }
 
 impl Config {
@@ -221,6 +222,30 @@ impl Default for ForwarderConfig {
             max_connections: 4_096,
             health_interval_secs: 30,
             health_target: "1.1.1.1:443".parse().unwrap(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeedConfig {
+    /// Plain-text lists of currently blocked IPv4 addresses or CIDR ranges, one per line. Listed
+    /// IPs are rerouted without probing, and any non-empty list means a block is active. Only
+    /// used when rerouting is enabled.
+    pub urls: Vec<String>,
+    pub refresh_secs: u64,
+    pub timeout_ms: u64,
+    /// Past this age (s) without a successful refresh the list is ignored, as if unset.
+    pub max_age_secs: u64,
+}
+
+impl Default for FeedConfig {
+    fn default() -> Self {
+        Self {
+            urls: Vec::new(),
+            refresh_secs: 60,
+            timeout_ms: 10_000,
+            max_age_secs: 600,
         }
     }
 }

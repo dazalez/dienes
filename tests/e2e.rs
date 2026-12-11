@@ -212,8 +212,9 @@ async fn resolves_through_doh_and_caches() {
     assert_eq!(answers(&second), answers(&first));
     // The question keeps the client's letter case.
     assert_eq!(&second[13..20], b"EXAMPLE");
+    // Timings over the real network are informative only: comparing them is flaky, and the
+    // cache path itself is covered by the unit tests.
     println!("cache miss: {miss:?} · cache hit: {hit:?}");
-    assert!(hit < miss);
 
     let resps = tcp(
         tcp_addr,

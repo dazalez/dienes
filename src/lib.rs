@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod config;
 pub mod detector;
+pub mod feed;
 pub mod forwarder;
 pub mod policy;
 pub mod proxy;
@@ -22,6 +23,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::config::Config;
+use crate::feed::Feed;
 use crate::forwarder::Forwarder;
 use crate::policy::Policy;
 use crate::proxy::Proxy;
@@ -34,18 +36,25 @@ use crate::upstream::Upstream;
 /// proxy yet.
 pub async fn bind(cfg: &Config) -> Result<Server> {
     let upstream = Upstream::new(&cfg.upstream)?;
-    let (policy, forwarder) = match cfg.reroute.redirect_ip {
-        None => (None, None),
+    let (policy, forwarder, feed) = match cfg.reroute.redirect_ip {
+        None => (None, None, None),
         Some(redirect_ip) => {
             let proxy = Arc::new(Proxy::from_config(&cfg.forwarder)?);
+            let feed = Feed::new(&cfg.feed)?.map(Arc::new);
             let routes = Arc::new(RouteTable::new(Duration::from_secs(
                 cfg.reroute.route_ttl_secs,
             )));
-            let policy = Policy::new(&cfg.reroute, redirect_ip, routes.clone(), proxy.clone())?;
+            let policy = Policy::new(
+                &cfg.reroute,
+                redirect_ip,
+                routes.clone(),
+                proxy.clone(),
+                feed.clone(),
+            )?;
             let forwarder = Forwarder::bind(&cfg.forwarder, routes, proxy).await?;
-            (Some(policy), Some(forwarder))
+            (Some(policy), Some(forwarder), feed)
         }
     };
     let resolver = Arc::new(Resolver::new(upstream, policy, &cfg.cache));
-    Server::bind(&cfg.server, resolver, forwarder).await
+    Server::bind(&cfg.server, resolver, forwarder, feed).await
 }

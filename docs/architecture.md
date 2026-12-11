@@ -118,31 +118,37 @@ Status: ✅ implemented · ⏳ pending.
 
 ### [4] Hybrid detector
 - **4a Candidate ranges** ✅: IPv4 prefixes of the affected CDNs (Cloudflare's published ranges by default;
-  configurable). IPs outside these ranges pass straight through at no cost.
-- **4b Block feed** ⏳: background task refreshing, every few minutes, a public list of blocked IPs and whether a block
-  is currently active. **Pending:** choose a source and format.
+  configurable), plus every IP listed by the feed. Other IPs pass straight through at no cost.
+- **4b Block feed** ✅ (optional, `[feed] urls`): one or more plain-text lists of currently blocked IPs or CIDR
+  ranges, one per line, refreshed in parallel every `refresh_secs` (60 s) with conditional requests (ETag /
+  Last-Modified). The lists are combined: an IP listed by any of them counts as blocked without probing, and any
+  non-empty list means a block is active. A list not refreshed within `max_age_secs` (10 min) is ignored on its own;
+  with none up to date, dienes behaves as if no feed were configured. For the LaLiga blocks, [hayahora.futbol](https://hayahora.futbol)
+  publishes `estado/blocked-<isp>.txt` (`digi`, `movistar`, `orange`, `vodafone`) and `estado/blocked-any.txt`; the
+  per-ISP list is more precise, since the «any» list also holds IPs your ISP does not block.
 - **4c Probe** ✅: TCP connection to `IP:443` from the ISP connection. The query waits at most `probe_budget_ms`
   (150 ms); past it the IP counts as blocked for that answer while the probe goes on up to `probe_timeout_ms` (2 s)
-  and stores the definitive verdict. Connects → reachable; timeout/RST/error → blocked. Singleflight per IP and a
-  concurrency limit.
-  **Control through the proxy** ⏳ (asynchronous): the same attempt via `CONNECT` through the proxy, to tell
-  «blocked» from «down».
-- **4d Verdict cache** ✅: IP → {reachable | blocked} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min; blocks
-  start and end with each event). Re-probed in the background after 80 % of its lifetime.
+  and stores the definitive verdict. Connects → reachable; timeout/RST/error → control probe. Singleflight per IP and
+  a concurrency limit.
+  **Control through the proxy** ✅: an IP unreachable directly is tried with `CONNECT` through the proxy. Reachable
+  there → blocked; unreachable there too → down (rerouting would not help, so the real IP is kept). Without a healthy
+  proxy it counts as blocked.
+- **4d Verdict cache** ✅: IP → {reachable | blocked | down} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min).
+  Re-probed in the background after 80 % of its lifetime. Verdicts taken before a block started or ended (a feed
+  status change) are discarded.
 
 ### [5] Policy engine ✅
 For each IP in an A response:
 
 | Situation | Action | Added latency |
 |---|---|---|
-| Outside candidate ranges | Real IP | 0 |
-| Cached decision | Apply it | 0 |
-| Listed as blocked by the feed | Reroute | 0 |
-| Candidate, unknown | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+| Not a candidate | Real IP | 0 |
+| Listed by the feed | Blocked | 0 |
+| Cached verdict | Apply it | 0 |
+| Unknown candidate, feed says no block is active | Real IP now, probe in the background | 0 |
+| Unknown candidate, block active or no usable feed | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
 
-Until the block feed (4b) exists there is no «active block» signal, so unknown candidates are always probed
-synchronously. With the feed, unknown candidates outside an active block will get the real IP and an asynchronous
-probe instead.
+Only `blocked` IPs are acted on; `reachable` and `down` ones are kept.
 
 Per response:
 - Any answer holding candidate IPs is cached and served with a TTL of at most `answer_ttl` (60 s), so decisions are
@@ -221,8 +227,9 @@ To reduce the last item: a WireGuard VPN and a nearby exit server.
   provided that server has no optimistic caching or forced minimum TTL.
 - Single instance: state (caches, route table) lives in process memory.
 - The block feed may go down or change format; probing keeps working without it.
+- Outside an active block, the first query for an IP blocked by the ISP but missing from the feed gets the real IP;
+  its background probe fixes the following queries.
 
 ## Pending
 
-- Choose the block feed source (availability, format, refresh rate).
 - Measure and tune the probe budget and TTLs.

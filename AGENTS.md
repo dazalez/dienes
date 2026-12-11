@@ -22,6 +22,7 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/policy.rs` | Rewrites answers from probe verdicts: keep, filter or reroute |
 | `src/detector.rs` | Candidate check, TCP probes with a budget, verdict cache |
 | `src/ranges.rs` | IPv4 prefix set |
+| `src/feed.rs` | Public list of currently blocked IPs and the «block active» signal |
 | `src/routes.rs` | Rerouted domains and their real IPs |
 | `src/forwarder.rs` | 443/80 listeners that tunnel rerouted connections through the proxy |
 | `src/sniff.rs` | Destination name from a TLS ClientHello (SNI) or an HTTP `Host` header |

@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tracing::debug;
 
 use crate::config::RerouteConfig;
+use crate::feed::{Feed, FeedStatus};
+use crate::proxy::Proxy;
 use crate::ranges::Ranges;
 use crate::singleflight::SingleFlight;
 
@@ -21,6 +23,8 @@ const REPROBE_AFTER: f64 = 0.8;
 pub enum Verdict {
     Reachable,
     Blocked,
+    /// Unreachable both directly and through the proxy: rerouting would not help.
+    Down,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +32,7 @@ struct Decision {
     verdict: Verdict,
     stored_at: Instant,
     ttl: Duration,
+    feed_epoch: u64,
 }
 
 struct DecisionExpiry;
@@ -50,6 +55,8 @@ impl Expiry<Ipv4Addr, Decision> for DecisionExpiry {
 
 pub struct Detector {
     ranges: Ranges,
+    feed: Option<Arc<Feed>>,
+    proxy: Option<Arc<Proxy>>,
     decisions: Cache<Ipv4Addr, Decision>,
     probes: SingleFlight<Ipv4Addr, Verdict>,
     permits: Semaphore,
@@ -61,9 +68,15 @@ pub struct Detector {
 }
 
 impl Detector {
-    pub fn new(cfg: &RerouteConfig) -> Result<Self> {
+    pub fn new(
+        cfg: &RerouteConfig,
+        feed: Option<Arc<Feed>>,
+        proxy: Option<Arc<Proxy>>,
+    ) -> Result<Self> {
         Ok(Self {
             ranges: Ranges::parse(&cfg.candidate_ranges)?,
+            feed,
+            proxy,
             decisions: Cache::builder()
                 .max_capacity(100_000)
                 .expire_after(DecisionExpiry)
@@ -79,12 +92,20 @@ impl Detector {
     }
 
     pub fn is_candidate(&self, ip: Ipv4Addr) -> bool {
-        self.ranges.contains(ip)
+        self.ranges.contains(ip) || self.listed(ip)
+    }
+
+    fn listed(&self, ip: Ipv4Addr) -> bool {
+        self.feed.as_ref().is_some_and(|f| f.lists(ip))
+    }
+
+    fn feed_epoch(&self) -> u64 {
+        self.feed.as_ref().map_or(0, |f| f.epoch())
     }
 
     pub async fn check_all(self: &Arc<Self>, ips: &[Ipv4Addr]) -> Vec<(Ipv4Addr, Verdict)> {
-        let cached: Option<Vec<_>> = ips.iter().map(|&ip| Some((ip, self.cached(ip)?))).collect();
-        if let Some(verdicts) = cached {
+        let known: Option<Vec<_>> = ips.iter().map(|&ip| Some((ip, self.known(ip)?))).collect();
+        if let Some(verdicts) = known {
             return verdicts;
         }
         let mut set = JoinSet::new();
@@ -96,8 +117,14 @@ impl Detector {
     }
 
     pub async fn check(self: &Arc<Self>, ip: Ipv4Addr) -> Verdict {
-        if let Some(verdict) = self.cached(ip) {
+        if let Some(verdict) = self.known(ip) {
             return verdict;
+        }
+        // Outside a block, answering at once matters more than catching an unlisted block on
+        // the first query: the probe still runs and its verdict applies from the next one.
+        if self.feed.as_ref().map(|f| f.status()) == Some(FeedStatus::Inactive) {
+            self.spawn_probe(ip);
+            return Verdict::Reachable;
         }
         // The probe keeps running past the budget and stores the definitive verdict.
         match tokio::time::timeout(self.budget, self.spawn_probe(ip)).await {
@@ -106,8 +133,14 @@ impl Detector {
         }
     }
 
-    fn cached(self: &Arc<Self>, ip: Ipv4Addr) -> Option<Verdict> {
-        let decision = self.decisions.get(&ip)?;
+    fn known(self: &Arc<Self>, ip: Ipv4Addr) -> Option<Verdict> {
+        if self.listed(ip) {
+            return Some(Verdict::Blocked);
+        }
+        let decision = self
+            .decisions
+            .get(&ip)
+            .filter(|d| d.feed_epoch == self.feed_epoch())?;
         let aged =
             decision.stored_at.elapsed().as_secs_f64() > decision.ttl.as_secs_f64() * REPROBE_AFTER;
         if aged && !self.probes.is_running(&ip) {
@@ -122,17 +155,18 @@ impl Detector {
     }
 
     async fn probe_and_store(&self, ip: Ipv4Addr) -> Verdict {
+        let feed_epoch = self.feed_epoch();
         let verdict = {
             let _permit = self.permits.acquire().await;
             let connect = TcpStream::connect((ip, self.port));
             match tokio::time::timeout(self.timeout, connect).await {
                 Ok(Ok(_)) => Verdict::Reachable,
-                _ => Verdict::Blocked,
+                _ => self.control(ip).await,
             }
         };
         let ttl = match verdict {
             Verdict::Reachable => self.reachable_ttl,
-            Verdict::Blocked => self.blocked_ttl,
+            Verdict::Blocked | Verdict::Down => self.blocked_ttl,
         };
         self.decisions.insert(
             ip,
@@ -140,10 +174,25 @@ impl Detector {
                 verdict,
                 stored_at: Instant::now(),
                 ttl,
+                feed_epoch,
             },
         );
         debug!(%ip, ?verdict, "probe verdict");
         verdict
+    }
+
+    /// Retries an unreachable IP through the proxy to tell an ISP block from a dead server.
+    /// Without a healthy proxy there is no way to tell, and it counts as blocked.
+    async fn control(&self, ip: Ipv4Addr) -> Verdict {
+        match &self.proxy {
+            Some(proxy) if proxy.is_healthy() => {
+                match proxy.connect(SocketAddr::from((ip, self.port))).await {
+                    Ok(_) => Verdict::Blocked,
+                    Err(_) => Verdict::Down,
+                }
+            }
+            _ => Verdict::Blocked,
+        }
     }
 }
 
@@ -162,14 +211,17 @@ pub(crate) mod testutil {
             probe_port: listener.local_addr().unwrap().port(),
             ..Default::default()
         };
-        (Arc::new(Detector::new(&cfg).unwrap()), listener)
+        (Arc::new(Detector::new(&cfg, None, None).unwrap()), listener)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpListener;
+
     use super::testutil::loopback_detector;
     use super::*;
+    use crate::feed::testutil::FeedServer;
 
     const UP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
     const DOWN: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
@@ -208,10 +260,112 @@ mod tests {
             probe_budget_ms: 50,
             ..Default::default()
         };
-        let d = Arc::new(Detector::new(&cfg).unwrap());
+        let d = Arc::new(Detector::new(&cfg, None, None).unwrap());
         let t = Instant::now();
         // TEST-NET-1 is never routed: the connection times out or fails, never succeeds.
         assert_eq!(d.check(Ipv4Addr::new(192, 0, 2, 1)).await, Verdict::Blocked);
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    async fn detector_with(
+        feed: Option<Arc<Feed>>,
+        proxy: Option<Arc<Proxy>>,
+    ) -> (Arc<Detector>, tokio::net::TcpListener) {
+        let (base, listener) = loopback_detector().await;
+        let cfg = RerouteConfig {
+            candidate_ranges: vec!["127.0.0.0/8".into()],
+            probe_port: base.port,
+            ..Default::default()
+        };
+        (
+            Arc::new(Detector::new(&cfg, feed, proxy).unwrap()),
+            listener,
+        )
+    }
+
+    async fn healthy_proxy(exit: Option<SocketAddr>) -> Arc<Proxy> {
+        let (addr, _) = crate::proxy::testutil::fake_proxy_with(None, exit).await;
+        let proxy = Proxy::new(&addr.to_string(), None, Duration::from_secs(2), addr);
+        proxy.set_healthy(true);
+        Arc::new(proxy)
+    }
+
+    #[tokio::test]
+    async fn feed_listed_ips_are_blocked_without_probing() {
+        let server = FeedServer::start("10.9.9.9\n").await;
+        let feed = Arc::new(server.feed(600));
+        feed.refresh().await.unwrap();
+        let (d, _l) = detector_with(Some(feed), None).await;
+        let listed = Ipv4Addr::new(10, 9, 9, 9);
+        assert!(
+            d.is_candidate(listed),
+            "listed IPs are candidates outside the ranges too"
+        );
+        assert_eq!(d.check(listed).await, Verdict::Blocked);
+        assert!(!d.probes.is_running(&listed));
+        assert!(d.decisions.get(&listed).is_none());
+    }
+
+    #[tokio::test]
+    async fn outside_a_block_unknown_ips_are_answered_at_once() {
+        let server = FeedServer::start("").await;
+        let feed = Arc::new(server.feed(600));
+        feed.refresh().await.unwrap();
+        let (d, _l) = detector_with(Some(feed), None).await;
+
+        assert_eq!(
+            d.check(DOWN).await,
+            Verdict::Reachable,
+            "no waiting for the probe"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            d.check(DOWN).await,
+            Verdict::Blocked,
+            "the background verdict applies"
+        );
+    }
+
+    #[tokio::test]
+    async fn verdicts_are_discarded_when_a_block_starts() {
+        let server = FeedServer::start("").await;
+        let feed = Arc::new(server.feed(600));
+        feed.refresh().await.unwrap();
+        let (d, listener) = detector_with(Some(feed.clone()), None).await;
+        d.check(UP).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(d.known(UP), Some(Verdict::Reachable));
+
+        server.set("10.9.9.9\n");
+        feed.refresh().await.unwrap();
+        assert_eq!(d.known(UP), None);
+        drop(listener);
+        assert_eq!(
+            d.check(UP).await,
+            Verdict::Blocked,
+            "re-probed under the new state"
+        );
+    }
+
+    #[tokio::test]
+    async fn control_probe_tells_blocked_from_down() {
+        let exit = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (d, _l) = detector_with(
+            None,
+            Some(healthy_proxy(Some(exit.local_addr().unwrap())).await),
+        )
+        .await;
+        assert_eq!(
+            d.check(DOWN).await,
+            Verdict::Blocked,
+            "reachable through the proxy"
+        );
+
+        let (d, _l) = detector_with(None, Some(healthy_proxy(None).await)).await;
+        assert_eq!(
+            d.check(DOWN).await,
+            Verdict::Down,
+            "unreachable through the proxy too"
+        );
     }
 }

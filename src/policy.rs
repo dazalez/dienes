@@ -7,6 +7,7 @@ use tracing::debug;
 
 use crate::config::RerouteConfig;
 use crate::detector::{Detector, Verdict};
+use crate::feed::Feed;
 use crate::proxy::Proxy;
 use crate::routes::RouteTable;
 use crate::wire::{self, RCODE_NOERROR};
@@ -32,9 +33,10 @@ impl Policy {
         redirect_ip: Ipv4Addr,
         routes: Arc<RouteTable>,
         proxy: Arc<Proxy>,
+        feed: Option<Arc<Feed>>,
     ) -> Result<Self> {
         Ok(Self {
-            detector: Arc::new(Detector::new(cfg)?),
+            detector: Arc::new(Detector::new(cfg, feed, Some(proxy.clone()))?),
             routes,
             proxy,
             redirect_ip,

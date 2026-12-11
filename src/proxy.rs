@@ -162,6 +162,15 @@ pub(crate) mod testutil {
     /// Minimal CONNECT proxy that tunnels to the requested target. Counts tunnels opened and,
     /// if `auth` is set, answers 407 to requests without that exact `Proxy-Authorization`.
     pub async fn fake_proxy(auth: Option<String>) -> (SocketAddr, Arc<AtomicUsize>) {
+        fake_proxy_with(auth, None).await
+    }
+
+    /// Like `fake_proxy`, but every tunnel goes to `exit` when set: a VPN exit that can reach
+    /// what the local network cannot.
+    pub async fn fake_proxy_with(
+        auth: Option<String>,
+        exit: Option<SocketAddr>,
+    ) -> (SocketAddr, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let tunnels = Arc::new(AtomicUsize::new(0));
@@ -178,7 +187,8 @@ pub(crate) mod testutil {
                         }
                     }
                     let head = String::from_utf8_lossy(&buf).into_owned();
-                    let target = head.split_whitespace().nth(1).unwrap().to_owned();
+                    let requested = head.split_whitespace().nth(1).unwrap().to_owned();
+                    let target = exit.map_or(requested, |e| e.to_string());
                     if let Some(auth) = auth
                         && !head.contains(&format!("Proxy-Authorization: {auth}\r\n"))
                     {

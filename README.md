@@ -3,8 +3,8 @@
 A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
 (a VPN, a VPS…), without touching your router or configuring each device.
 
-> **Status:** early but functional. Resolution, block detection and rerouting through the proxy work end to end;
-> the block feed, metrics and container image are still missing. See the [roadmap](#roadmap).
+> **Status:** early but functional. Resolution, block detection (probes and an optional public feed) and rerouting
+> through the proxy work end to end; metrics and a container image are still missing. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -72,6 +72,7 @@ default value:
 | `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
 | `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default), probing and TTLs |
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
+| `[feed]` | Optional URLs of public lists of currently blocked IPs (combined), refresh rate and maximum age |
 
 To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `forwarder.proxy`. Proxy credentials,
 if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables.
@@ -91,13 +92,9 @@ Each step is delivered working and tested before the next one starts.
 2. [x] **Block detection and response policy:** candidate ranges, probes with a per-query budget, verdict cache; blocked
    IPs are filtered out or the domain is rerouted, and AAAA/HTTPS/SVCB answers follow the A decision.
 3. [x] **Forwarder:** SNI/Host forwarding through an HTTP `CONNECT` proxy, with proxy health checks.
-4. [ ] **Block feed and control checks:**
-   - Choose a public source of currently blocked IPs and settle its format and refresh rate.
-   - Refresh it in the background; listed IPs count as blocked without probing.
-   - Use its «block active» signal: outside a block, unknown candidates get the real IP at once and are probed in the
-     background, so no query waits for a probe.
-   - Control probe through the proxy, to tell «blocked by the ISP» from «server down» and avoid rerouting to dead
-     servers.
+4. [x] **Block feed and control checks:** optional plain-text feed of blocked IPs (e.g. hayahora.futbol for LaLiga)
+   refreshed with conditional requests; listed IPs are blocked without probing, and outside an active block no query
+   waits for a probe. A control probe through the proxy tells «blocked by the ISP» from «server down».
 5. [ ] **Observability and packaging:**
    - Prometheus metrics: DNS latency per path (cache hit, upstream, probe), cache hit ratio, probes and verdicts,
      rerouted domains, forwarded connections and bytes.

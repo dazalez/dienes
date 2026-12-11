@@ -1,0 +1,400 @@
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
+use reqwest::{Client, StatusCode, Url};
+use tokio::task::JoinSet;
+use tracing::{info, warn};
+
+use crate::config::FeedConfig;
+use crate::ranges::Ranges;
+
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedStatus {
+    /// No list fetched within `max_age_secs`: the feeds are ignored.
+    Unknown,
+    Inactive,
+    Active,
+}
+
+/// Every configured list, combined: an IP is listed if any up-to-date list holds it, and a
+/// block is active if any up-to-date list is not empty. Out-of-date lists are ignored.
+pub struct Feed {
+    client: Client,
+    sources: Vec<Arc<Source>>,
+    refresh: Duration,
+    max_age: Duration,
+    epoch: AtomicU64,
+    logged: AtomicU8,
+}
+
+struct Source {
+    url: Url,
+    state: RwLock<Snapshot>,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    list: Arc<Ranges>,
+    fetched_at: Option<Instant>,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl Feed {
+    /// `None` when no feed is configured.
+    pub fn new(cfg: &FeedConfig) -> Result<Option<Self>> {
+        if cfg.urls.is_empty() {
+            return Ok(None);
+        }
+        let sources = cfg
+            .urls
+            .iter()
+            .map(|url| {
+                let url = Url::parse(url).with_context(|| format!("invalid feed URL: {url}"))?;
+                Ok(Arc::new(Source {
+                    url,
+                    state: RwLock::default(),
+                }))
+            })
+            .collect::<Result<_>>()?;
+        let client = Client::builder()
+            .timeout(Duration::from_millis(cfg.timeout_ms))
+            .user_agent(concat!("dienes/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .context("cannot build the feed client")?;
+        Ok(Some(Self {
+            client,
+            sources,
+            refresh: Duration::from_secs(cfg.refresh_secs.max(1)),
+            max_age: Duration::from_secs(cfg.max_age_secs),
+            epoch: AtomicU64::new(0),
+            logged: AtomicU8::new(u8::MAX),
+        }))
+    }
+
+    pub fn status(&self) -> FeedStatus {
+        self.fresh_lists()
+            .map(|list| {
+                if list.is_empty() {
+                    FeedStatus::Inactive
+                } else {
+                    FeedStatus::Active
+                }
+            })
+            .max_by_key(|status| *status as u8)
+            .unwrap_or(FeedStatus::Unknown)
+    }
+
+    pub fn lists(&self, ip: Ipv4Addr) -> bool {
+        self.fresh_lists().any(|list| list.contains(ip))
+    }
+
+    fn fresh_lists(&self) -> impl Iterator<Item = Arc<Ranges>> + '_ {
+        self.sources.iter().filter_map(|source| {
+            let state = source.state.read().unwrap();
+            let fresh = state
+                .fetched_at
+                .is_some_and(|at| at.elapsed() <= self.max_age);
+            fresh.then(|| state.list.clone())
+        })
+    }
+
+    /// Changes whenever a block starts or ends, so verdicts taken under the previous state can
+    /// be discarded.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// Refreshes every list in parallel. A failed list keeps its last content until it ages out.
+    pub async fn refresh(&self) -> Result<()> {
+        let was_active = self.status() == FeedStatus::Active;
+        let mut set = JoinSet::new();
+        for source in &self.sources {
+            let (source, client) = (source.clone(), self.client.clone());
+            set.spawn(async move {
+                let result = source.refresh(&client).await;
+                result.map_err(|e| anyhow!("{}: {e}", source.url))
+            });
+        }
+        let errors: Vec<String> = set
+            .join_all()
+            .await
+            .into_iter()
+            .filter_map(|r| r.err().map(|e| e.to_string()))
+            .collect();
+
+        if was_active != (self.status() == FeedStatus::Active) {
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!(errors.join("; ")))
+        }
+    }
+
+    /// Refreshes the lists forever, logging only when the status changes.
+    pub async fn watch(&self) {
+        loop {
+            self.refresh_logged().await;
+            tokio::time::sleep(self.refresh).await;
+        }
+    }
+
+    pub async fn refresh_logged(&self) {
+        if let Err(e) = self.refresh().await {
+            warn!(error = %e, "block feed refresh failed");
+        }
+        let status = self.status();
+        if self.logged.swap(status as u8, Ordering::Relaxed) != status as u8 {
+            match status {
+                FeedStatus::Active => info!("block feed: block active"),
+                FeedStatus::Inactive => info!("block feed: no active block"),
+                FeedStatus::Unknown => warn!("block feed unavailable: probing every candidate"),
+            }
+        }
+    }
+}
+
+impl Source {
+    async fn refresh(&self, client: &Client) -> Result<()> {
+        let mut request = client.get(self.url.clone());
+        {
+            let state = self.state.read().unwrap();
+            if let Some(etag) = &state.etag {
+                request = request.header(IF_NONE_MATCH, etag);
+            }
+            if let Some(modified) = &state.last_modified {
+                request = request.header(IF_MODIFIED_SINCE, modified);
+            }
+        }
+        let response = request.send().await?;
+        if response.status() == StatusCode::NOT_MODIFIED {
+            self.state.write().unwrap().fetched_at = Some(Instant::now());
+            return Ok(());
+        }
+
+        let response = response.error_for_status()?;
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let (etag, last_modified) = (header(ETAG), header(LAST_MODIFIED));
+        let body = response.bytes().await?;
+        if body.len() > MAX_BODY {
+            bail!("larger than {MAX_BODY} bytes");
+        }
+        let (list, invalid) = Ranges::from_lines(&String::from_utf8_lossy(&body));
+        if invalid > 0 {
+            warn!(url = %self.url, invalid, "feed lines that are not IPv4 addresses or ranges were ignored");
+        }
+        *self.state.write().unwrap() = Snapshot {
+            list: Arc::new(list),
+            fetched_at: Some(Instant::now()),
+            etag,
+            last_modified,
+        };
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::net::SocketAddr;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    pub const FAIL: &str = "FAIL";
+
+    /// HTTP server publishing `body` with an ETag that changes with it, or answering 500 while
+    /// `body` is `FAIL`. Counts full responses.
+    pub struct FeedServer {
+        pub addr: SocketAddr,
+        body: Arc<Mutex<String>>,
+        pub full_responses: Arc<AtomicUsize>,
+    }
+
+    impl FeedServer {
+        pub async fn start(body: &str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let body = Arc::new(Mutex::new(body.to_owned()));
+            let full = Arc::new(AtomicUsize::new(0));
+            let (shared, counter) = (body.clone(), full.clone());
+            tokio::spawn(async move {
+                loop {
+                    let (mut s, _) = listener.accept().await.unwrap();
+                    let (shared, counter) = (shared.clone(), counter.clone());
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            if s.read_buf(&mut buf).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                        }
+                        let request = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                        let body = shared.lock().unwrap().clone();
+                        let etag = format!("\"{}\"", body.len());
+                        let response = if body == FAIL {
+                            "HTTP/1.1 500 Error\r\ncontent-length: 0\r\n\r\n".to_owned()
+                        } else if request.contains(&format!("if-none-match: {etag}")) {
+                            "HTTP/1.1 304 Not Modified\r\ncontent-length: 0\r\n\r\n".to_owned()
+                        } else {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            format!(
+                                "HTTP/1.1 200 OK\r\netag: {etag}\r\ncontent-length: {}\r\n\r\n{body}",
+                                body.len()
+                            )
+                        };
+                        let _ = s.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+            Self {
+                addr,
+                body,
+                full_responses: full,
+            }
+        }
+
+        pub fn set(&self, body: &str) {
+            *self.body.lock().unwrap() = body.to_owned();
+        }
+
+        pub fn url(&self) -> String {
+            format!("http://{}/blocked.txt", self.addr)
+        }
+
+        pub fn feed(&self, max_age_secs: u64) -> Feed {
+            feed_of(&[self.url()], max_age_secs)
+        }
+    }
+
+    pub fn feed_of(urls: &[String], max_age_secs: u64) -> Feed {
+        let cfg = FeedConfig {
+            urls: urls.to_vec(),
+            max_age_secs,
+            ..Default::default()
+        };
+        Feed::new(&cfg).unwrap().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::{FAIL, FeedServer, feed_of};
+    use super::*;
+
+    fn ip(s: &str) -> Ipv4Addr {
+        s.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_urls_means_no_feed() {
+        assert!(Feed::new(&FeedConfig::default()).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn tracks_the_list_and_block_state() {
+        let server = FeedServer::start("").await;
+        let feed = server.feed(600);
+        assert_eq!(feed.status(), FeedStatus::Unknown);
+
+        feed.refresh().await.unwrap();
+        assert_eq!(feed.status(), FeedStatus::Inactive);
+        let epoch = feed.epoch();
+
+        server.set("104.16.0.1\n104.17.0.0/16\n");
+        feed.refresh().await.unwrap();
+        assert_eq!(feed.status(), FeedStatus::Active);
+        assert!(feed.lists(ip("104.16.0.1")));
+        assert!(feed.lists(ip("104.17.3.4")));
+        assert!(!feed.lists(ip("104.16.0.2")));
+        assert_ne!(feed.epoch(), epoch, "a block started");
+
+        server.set("");
+        feed.refresh().await.unwrap();
+        assert_eq!(feed.status(), FeedStatus::Inactive);
+        assert!(!feed.lists(ip("104.16.0.1")));
+    }
+
+    #[tokio::test]
+    async fn unchanged_lists_are_not_downloaded_again() {
+        let server = FeedServer::start("104.16.0.1\n").await;
+        let feed = server.feed(600);
+        feed.refresh().await.unwrap();
+        feed.refresh().await.unwrap();
+        assert_eq!(server.full_responses.load(Ordering::SeqCst), 1);
+        assert!(feed.lists(ip("104.16.0.1")));
+    }
+
+    #[tokio::test]
+    async fn stale_lists_are_ignored() {
+        let server = FeedServer::start("104.16.0.1\n").await;
+        let feed = server.feed(0);
+        feed.refresh().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(feed.status(), FeedStatus::Unknown);
+        assert!(!feed.lists(ip("104.16.0.1")));
+    }
+
+    #[tokio::test]
+    async fn failed_refreshes_keep_the_last_list() {
+        let server = FeedServer::start("104.16.0.1\n").await;
+        let feed = server.feed(600);
+        feed.refresh().await.unwrap();
+        server.set(FAIL);
+        assert!(feed.refresh().await.is_err());
+        assert_eq!(feed.status(), FeedStatus::Active);
+        assert!(feed.lists(ip("104.16.0.1")));
+    }
+
+    #[tokio::test]
+    async fn several_lists_are_combined() {
+        let digi = FeedServer::start("104.16.0.1\n").await;
+        let movistar = FeedServer::start("").await;
+        let feed = feed_of(&[digi.url(), movistar.url()], 600);
+        feed.refresh().await.unwrap();
+        assert_eq!(
+            feed.status(),
+            FeedStatus::Active,
+            "any non-empty list means a block"
+        );
+        assert!(feed.lists(ip("104.16.0.1")));
+
+        digi.set("");
+        movistar.set("104.16.0.2\n");
+        feed.refresh().await.unwrap();
+        assert!(!feed.lists(ip("104.16.0.1")));
+        assert!(feed.lists(ip("104.16.0.2")));
+
+        movistar.set("");
+        feed.refresh().await.unwrap();
+        assert_eq!(feed.status(), FeedStatus::Inactive);
+    }
+
+    #[tokio::test]
+    async fn a_failing_list_does_not_hide_the_others() {
+        let good = FeedServer::start("104.16.0.1\n").await;
+        let bad = FeedServer::start(FAIL).await;
+        let feed = feed_of(&[bad.url(), good.url()], 600);
+        let err = feed.refresh().await.unwrap_err();
+        assert!(err.to_string().contains(&bad.addr.to_string()), "{err}");
+        assert_eq!(feed.status(), FeedStatus::Active);
+        assert!(feed.lists(ip("104.16.0.1")));
+    }
+}

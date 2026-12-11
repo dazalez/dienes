@@ -9,6 +9,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info};
 
 use crate::config::ServerConfig;
+use crate::feed::Feed;
 use crate::forwarder::Forwarder;
 use crate::resolver::{Fast, Resolver, Transport};
 
@@ -20,6 +21,7 @@ pub struct Server {
     tcp: TcpListener,
     resolver: Arc<Resolver>,
     forwarder: Option<Forwarder>,
+    feed: Option<Arc<Feed>>,
     udp_workers: usize,
     tcp_idle: Duration,
 }
@@ -29,6 +31,7 @@ impl Server {
         cfg: &ServerConfig,
         resolver: Arc<Resolver>,
         forwarder: Option<Forwarder>,
+        feed: Option<Arc<Feed>>,
     ) -> Result<Self> {
         let udp = UdpSocket::bind(cfg.listen)
             .await
@@ -41,6 +44,7 @@ impl Server {
             tcp,
             resolver,
             forwarder,
+            feed,
             udp_workers: cfg.udp_workers.max(1),
             tcp_idle: Duration::from_millis(cfg.tcp_idle_timeout_ms),
         })
@@ -62,14 +66,19 @@ impl Server {
     }
 
     /// Opens the upstream connections so the first query does not pay for the handshake, and
-    /// checks the proxy so rerouting can start right away.
+    /// checks the proxy and fetches the block feed so rerouting can start right away.
     pub async fn warm_up(&self) {
         let proxy = async {
             if let Some(f) = &self.forwarder {
                 f.proxy().check().await;
             }
         };
-        tokio::join!(self.resolver.upstream().warm_up(), proxy);
+        let feed = async {
+            if let Some(feed) = &self.feed {
+                feed.refresh_logged().await;
+            }
+        };
+        tokio::join!(self.resolver.upstream().warm_up(), proxy, feed);
     }
 
     pub async fn serve(self) -> Result<()> {
@@ -81,6 +90,9 @@ impl Server {
         tasks.spawn(tcp_acceptor(self.tcp, self.resolver, self.tcp_idle));
         if let Some(forwarder) = self.forwarder {
             tasks.spawn(forwarder.serve());
+        }
+        if let Some(feed) = self.feed {
+            tasks.spawn(async move { feed.watch().await });
         }
         // Tasks never finish unless they panic.
         if let Some(res) = tasks.join_next().await {

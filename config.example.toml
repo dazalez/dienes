@@ -73,3 +73,13 @@ connect_timeout_ms = 5000
 max_connections = 4096
 health_interval_secs = 30
 health_target = "1.1.1.1:443"
+
+[feed]
+# Plain-text lists of currently blocked IPs (one address or CIDR range per line), combined. For the
+# LaLiga blocks in Spain, hayahora.futbol publishes one per ISP: blocked-digi.txt,
+# blocked-movistar.txt, blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all.
+urls = []
+# urls = ["https://hayahora.futbol/estado/blocked-movistar.txt"]
+refresh_secs = 60
+timeout_ms = 10000
+max_age_secs = 600
