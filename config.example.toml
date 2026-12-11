@@ -1,0 +1,32 @@
+# Example dienes configuration. Every field is optional: the values shown are the defaults.
+# Path: `dienes --config PATH` or the DIENES_CONFIG environment variable.
+
+[server]
+# Listening on port 53 needs privileges; use e.g. "127.0.0.1:5353" for local testing.
+listen = "0.0.0.0:53"
+udp_workers = 4
+tcp_idle_timeout_ms = 10000
+
+[upstream]
+timeout_ms = 2000
+connect_timeout_ms = 1500
+
+[[upstream.servers]]
+url = "https://cloudflare-dns.com/dns-query"
+bootstrap = ["1.1.1.1:443", "1.0.0.1:443"]
+
+[[upstream.servers]]
+url = "https://dns.quad9.net/dns-query"
+bootstrap = ["9.9.9.9:443", "149.112.112.112:443"]
+
+[cache]
+max_entries = 50000
+min_ttl = 0
+max_ttl = 86400
+negative_max_ttl = 300
+negative_default_ttl = 60
+stale_window_secs = 86400
+stale_ttl = 30
+stale_refresh_timeout_ms = 1500
+prefetch_threshold = 0.1
+prefetch_min_ttl = 10

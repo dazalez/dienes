@@ -1,0 +1,24 @@
+[package]
+name = "dienes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "DNS server that routes traffic to ISP-blocked IPs through a proxy"
+license = "MIT"
+readme = "README.md"
+keywords = ["dns", "doh", "proxy", "homelab"]
+categories = ["network-programming"]
+
+[dependencies]
+anyhow = "1.0.105"
+moka = { version = "0.12.16", features = ["sync"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

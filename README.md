@@ -1,0 +1,99 @@
+# dienes
+
+A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
+(a VPN, a VPS…), without touching your router or configuring each device.
+
+> **Status:** work in progress. Today dienes works as a **caching DoH resolver** (Cloudflare and Quad9 raced in
+> parallel). Block detection and the forwarder are designed but not implemented yet. See the [roadmap](#roadmap).
+
+## Why
+
+Some ISPs block websites **by IP address**. In Spain, for example, ISPs block IPs of shared CDNs such as Cloudflare
+during LaLiga football matches, taking down thousands of unrelated websites that share those IPs.
+
+Changing your DNS does not help: Cloudflare or Quad9 return the correct IP, but the ISP drops the traffic to it.
+
+## How it works
+
+```
+client ──DNS──> dienes ──DoH──> Cloudflare / Quad9
+                  │
+                  ├─ reachable IP → answers the real IP (no overhead)
+                  └─ blocked IP   → answers dienes' own IP
+                                       │
+client ──TLS :443──> dienes (reads SNI) ──CONNECT──> HTTP proxy ──> VPN ──> website
+```
+
+1. dienes resolves over DoH (it never uses the ISP's DNS) and checks whether the resulting IPs are blocked from your
+   connection.
+2. If they are, it answers with its own IP.
+3. The client connects to dienes, which reads the domain from the TLS handshake (SNI) or the `Host` header and
+   forwards the connection, **without decrypting it**, through an HTTP `CONNECT` proxy with an unblocked exit (for
+   example [gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on`).
+
+The usual setup is to make dienes the **upstream of the DNS server you already run** (AdGuard Home, Pi-hole…): you
+keep your filtering and, if dienes goes down, your DNS falls back to its fallback resolvers. Full details in
+[`docs/architecture.md`](docs/architecture.md).
+
+## Requirements
+
+- A dedicated LAN IP with UDP/TCP 53 and TCP 80/443 free.
+- Direct Internet access through the ISP (dienes must **not** run behind the VPN).
+- An HTTP `CONNECT` proxy with an unblocked exit (only once the forwarder is available).
+- An IPv4 network.
+
+## Build and run
+
+You need stable Rust (1.89 or later) and a C compiler (on Debian/Ubuntu: `build-essential`).
+
+```sh
+cargo build --release
+./target/release/dienes --config config.example.toml
+```
+
+Without `--config` (or the `DIENES_CONFIG` variable) dienes uses the defaults and listens on `0.0.0.0:53`, which
+requires privileges for ports below 1024. To try it unprivileged, set `listen` to `127.0.0.1:5353`:
+
+```sh
+dig @127.0.0.1 -p 5353 example.com
+```
+
+Log verbosity is controlled with `RUST_LOG` (default `info`).
+
+## Configuration
+
+A TOML file; every field is optional. [`config.example.toml`](config.example.toml) lists every option with its
+default value:
+
+| Section | Controls |
+|---|---|
+| `[server]` | Listen address, UDP readers, TCP idle timeout |
+| `[upstream]` | DoH resolvers (URL + bootstrap IPs) and timeouts |
+| `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
+
+## Using it with AdGuard Home / Pi-hole
+
+Set dienes as the **only** upstream and public resolvers as fallback. Disable parallel requests, optimistic caching
+and any forced minimum TTL: otherwise your DNS could bypass dienes or serve outdated decisions. See
+[`docs/architecture.md`](docs/architecture.md#network-integration).
+
+## Roadmap
+
+- [x] DNS with raced DoH upstreams, caching (negative TTL, prefetch, serve-stale) and coalescing of identical queries
+- [ ] Block detector (candidate ranges, feed, probing) and response policy
+- [ ] SNI/Host forwarder through an HTTP `CONNECT` proxy
+- [ ] Block feed and control checks through the proxy
+- [ ] Prometheus metrics, health endpoints, container image and deployment examples
+
+## Development
+
+```sh
+cargo test                       # offline tests
+cargo test -- --ignored          # end-to-end tests against real resolvers (needs Internet access)
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+## License
+
+[MIT](LICENSE)

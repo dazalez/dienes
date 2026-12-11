@@ -1,0 +1,211 @@
+# dienes — Architecture
+
+## Problem
+
+Some ISPs block access to websites **by IP address**. The case that motivates dienes is the LaLiga blocking in Spain:
+during football matches, ISPs drop traffic to IPs of shared CDNs (mostly Cloudflare), taking down thousands of
+legitimate websites that share those IPs.
+
+Changing DNS does not help: a public resolver (Cloudflare, Quad9…) returns the correct IP, but the ISP drops traffic to
+it. **That specific traffic** has to leave through another path (a VPN, a VPS…), without rerouting everything else and
+without configuring every device.
+
+## Solution
+
+dienes is a DNS server that:
+
+1. Resolves through public resolvers over DoH (it never uses the ISP's DNS).
+2. Checks whether the resolved IPs are blocked from the ISP connection.
+3. If they are, answers with **its own IP** instead of the real one.
+4. Clients then connect to dienes on 80/443; a built-in **SNI/Host forwarder** reads the domain from the connection and
+   forwards it, without decrypting it, through an **HTTP `CONNECT` proxy** whose exit is not blocked (for example
+   [gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on` connected to a VPN).
+
+No router control and no client software are needed: clients only have to use dienes as their DNS, directly or
+through the network's existing DNS server.
+
+## Network integration
+
+### Recommended: upstream of an existing DNS server
+
+```
+clients ──DNS──> AdGuard Home / Pi-hole / … ──DNS──> dienes ──DoH──> Cloudflare / Quad9
+                      └─ fallback if dienes does not answer ──> Cloudflare / Quad9
+```
+
+- Filtering and per-client statistics of the existing DNS are kept; DHCP is untouched.
+- If dienes goes down, the existing DNS uses its fallback: the network keeps resolving, only rerouting is lost.
+- Hits in the existing DNS's cache never reach dienes; misses add one LAN hop (< 1 ms).
+
+Required settings on the existing DNS (names are AdGuard Home's; Pi-hole and similar have equivalents):
+
+| Setting | Value | Why |
+|---|---|---|
+| Upstream | dienes **only** (plain DNS, port 53) | Any other upstream could win the race and bypass rerouting |
+| Upstream mode | Not «parallel requests» | In parallel, another upstream would sometimes answer before dienes |
+| Fallback | Public resolvers (Cloudflare, Quad9…) | Keep resolving if dienes goes down |
+| Optimistic caching | **Disabled** | It serves expired answers: the real IP when a block has started, or dienes' IP when it has ended |
+| Minimum cache TTL | Not forced | It would extend rerouted answers (TTL 60 s) |
+
+### Standalone
+
+DHCP hands out dienes as the **only** DNS server. A public secondary DNS would let clients bypass dienes. In this mode,
+if dienes goes down, the network has no DNS.
+
+## Deployment requirements
+
+| Requirement | Details |
+|---|---|
+| Dedicated LAN IP | Clients connect to it over TCP 80/443 when a domain is rerouted (`redirect_ip`). Those ports cannot be shared with another service (e.g. an ingress) |
+| Ports | UDP/TCP 53 (DNS), TCP 80/443 (forwarder) |
+| Direct Internet access through the ISP | For the DoH upstream, the feed and probing. **dienes must not run behind the VPN**: probes must see what clients see |
+| HTTP `CONNECT` proxy | Reachable from dienes, with an unblocked exit. Optional Basic authentication |
+| IPv4 | The current version only handles IPv4 (see «Limitations») |
+
+Deployment options: plain binary, container (ports published on a LAN IP, or host networking) or Kubernetes (a
+`LoadBalancer` Service with a fixed IP; with MetalLB, separate UDP and TCP Services can share the IP through
+`metallb.io/allow-shared-ip`, and `externalTrafficPolicy: Local` avoids an extra hop and SNAT).
+
+## Diagram
+
+```
+ ┌────────┐ DNS (direct or via the network's DNS) ┌──────────────── dienes (<redirect_ip>) ─────────────────┐
+ │ client │ ────────────────────────────────────> │ [1] DNS front end ─> [2] Response cache                 │
+ │        │                                       │        │                  │ miss                        │
+ │        │                                       │        │                  v                             │
+ │        │                                       │        │          [3] DoH upstream ──(ISP)──> Cloudflare / Quad9
+ │        │                                       │        v                                                │
+ │        │                                       │  [5] Policy engine <── [4] Detector                     │
+ │        │                                       │        │                ├ 4a candidate ranges           │
+ │        │                                       │        │                ├ 4b block feed ───(ISP)──> feed
+ │        │                                       │        │                ├ 4c TCP probe ────(ISP)──> IP:443
+ │        │                                       │        │                └ 4d decision cache             │
+ │        │                                       │        v                                                │
+ │        │                                       │  [6] Route table  domain → real IPs (TTL)               │
+ │        │  TCP :443/:80 (rerouted domains)      │        │                                                │
+ │        │ ────────────────────────────────────> │ [7] SNI/Host forwarder ─CONNECT IP:443─> HTTP proxy ─> VPN ─> destination
+ └────────┘                                       │ [8] Metrics / health                                    │
+                                                  └─────────────────────────────────────────────────────────┘
+```
+
+A single process: DNS, detector and forwarder share memory (the route table). dienes reaches the Internet **through the
+ISP**; only rerouted traffic goes through the proxy.
+
+## Components
+
+Status: ✅ implemented · ⏳ pending.
+
+### [1] DNS front end ✅
+- UDP and TCP :53. Several parallel readers on one UDP socket (`udp_workers`); cache hits are answered without
+  spawning a task.
+- Identical concurrent queries share a single upstream resolution (*singleflight*).
+- `use-application-dns.net` → NXDOMAIN (disables Firefox's built-in DoH in standalone mode).
+- UDP responses larger than the client accepts are truncated (TC) so it retries over TCP.
+
+### [2] Response cache ✅
+- In memory, concurrent, honours TTLs; negative TTL derived from the SOA (RFC 2308).
+- Stores the ready-to-send message and the position of each TTL: a hit only copies bytes and rewrites the ID, the
+  question (keeping the client's letter case), the RD bit and the TTLs.
+- Background refresh (*prefetch*) of entries queried close to expiry.
+- *Serve-stale* (RFC 8767): if the upstream fails, the last known answer is served with a short TTL.
+
+### [3] DoH upstream ✅
+- Several DoH resolvers (RFC 8484) raced in parallel; the first valid response wins. SERVFAIL/REFUSED are only used
+  when no one answers better.
+- Persistent HTTP/2 with keep-alive; connections are opened at startup.
+- Bootstrap IPs in the configuration: no DNS is needed to reach the resolvers.
+- Replaces the upstream EDNS record (often padded over DoH) with a clean one.
+
+### [4] Hybrid detector ⏳
+- **4a Candidate ranges**: IPv4 prefixes of the affected CDNs (initially Cloudflare's published ranges; extensible via
+  configuration). IPs outside these ranges pass straight through at no cost.
+- **4b Block feed**: background task refreshing, every few minutes, a public list of blocked IPs and whether a block is
+  currently active. **Pending:** choose a source and format.
+- **4c Probe**: TCP connection to `IP:443` from the ISP connection with a configurable budget (~150 ms). Connects → OK;
+  timeout/RST → blocked. Singleflight per IP and a concurrency limit.
+  **Control through the proxy** (asynchronous): the same attempt via `CONNECT` through the proxy, to tell «blocked»
+  from «down».
+- **4d Decision cache**: IP → {ok | blocked}, TTL of minutes (blocks start and end with each event). Re-probed ahead of
+  expiry.
+
+### [5] Policy engine ⏳
+For each IP in an A response:
+
+| Situation | Action | Added latency |
+|---|---|---|
+| Outside candidate ranges | Real IP | 0 |
+| Cached decision | Apply it | 0 |
+| Listed as blocked by the feed | Reroute | 0 |
+| Candidate, unknown, no active block | Real IP + asynchronous probe | 0 |
+| Candidate, unknown, active block | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+
+Per response:
+- Some IPs OK → return **only the OK ones** (no proxy).
+- All blocked → return `redirect_ip` with a 60 s TTL and record the domain in the route table [6].
+- Rerouted domains: **AAAA → NODATA**; **HTTPS/SVCB (type 65) → NODATA** (avoids `ipv4hint`/`ipv6hint` and ECH).
+- Proxy unhealthy → do not reroute (return real IPs). DNS never fails because of the proxy.
+
+### [6] Route table ⏳
+- `domain → real IPs`, in memory, valid for the TTL of the rerouted answer.
+- It is both the **allow list** of the forwarder and the connection **target**: the forwarder never re-resolves the
+  domain and never acts as an open proxy.
+
+### [7] SNI/Host forwarder ⏳
+- :443 → read only the ClientHello (bounded read) and extract the SNI; :80 → the `Host` header.
+- Domain not in [6] → close.
+- `CONNECT real_IP:port` to the proxy (with `Proxy-Authorization: Basic` when credentials are set), replay the bytes
+  already read and copy in both directions.
+- No decryption: TLS stays end to end.
+- QUIC: nothing listens on UDP 443, so browsers fall back to TCP. The IP should **reject** UDP 443 (not silently drop
+  it) so the fallback is immediate.
+
+### [8] Observability ⏳
+- Prometheus: DNS latency histograms (p50/p99) per path (hit, upstream, probe), cache hit ratio, probes and outcomes,
+  rerouted domains, forwarded connections and bytes.
+- `/healthz` and `/readyz` (readiness does **not** depend on the proxy).
+- Structured logs; queries are not logged by default.
+
+## Configuration
+
+A TOML file (`--config PATH` or the `DIENES_CONFIG` variable); every field has a default. See
+[`config.example.toml`](../config.example.toml). Proxy credentials will be read from environment variables, never from
+the file.
+
+## Stack
+
+| Piece | Choice |
+|---|---|
+| Language | Rust (predictable tail latency, no GC, small memory footprint) |
+| Runtime | `tokio` |
+| DNS messages | Minimal in-house reader/writer (`src/wire.rs`) |
+| DoH upstream | `reqwest` + `rustls`, persistent HTTP/2 |
+| Cache | `moka` (sync, per-entry expiry) |
+| SNI | Minimal in-house ClientHello parser |
+| Forwarder | `tokio::net` + bidirectional copy |
+| Binary | Static (musl); minimal image with root certificates |
+
+## Latency budget (indicative)
+
+| Path | Cost |
+|---|---|
+| Cache hit | Tens of microseconds (measured: ~35–50 µs including the local UDP round trip) |
+| Miss, non-candidate or already decided IP | RTT to the DoH resolver over an open connection (measured: ~4–7 ms) |
+| Miss, unknown candidate during an active block | + probe RTT, or + the budget if blocked (once per IP and TTL) |
+| Rerouted connection | + `CONNECT` (negligible on a LAN) + VPN RTT |
+
+To reduce the last item: a WireGuard VPN and a nearby exit server.
+
+## Limitations
+
+- Only HTTP/HTTPS (80/443) is rerouted; other ports or protocols to blocked IPs keep failing.
+- IPv4 only: on IPv6 networks, AAAA answers for non-rerouted domains pass through unchecked.
+- Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes.
+- With a DNS server in front, a decision change takes at most the served TTL to show (60 s for rerouted answers),
+  provided that server has no optimistic caching or forced minimum TTL.
+- Single instance: state (caches, route table) lives in process memory.
+- The block feed may go down or change format; probing keeps working without it.
+
+## Pending
+
+- Choose the block feed source (availability, format, refresh rate).
+- Measure and tune the probe budget and TTLs.
