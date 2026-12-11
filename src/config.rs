@@ -157,7 +157,10 @@ pub struct RerouteConfig {
     pub feed_timeout_ms: u64,
     /// Past this age (s) without a successful refresh a list is ignored, as if unset.
     pub feed_max_age_secs: u64,
-    pub probe_port: u16,
+    /// Ports probed on a candidate IP: it is reachable when any of them connects. Also read from
+    /// the former `probe_port`.
+    #[serde(alias = "probe_port", deserialize_with = "one_or_many")]
+    pub probe_ports: Vec<u16>,
     /// Time (ms) a query waits for a probe; past it the IP is treated as blocked while a
     /// background probe with `probe_timeout_ms` settles the decision.
     pub probe_budget_ms: u64,
@@ -254,7 +257,7 @@ impl Default for RerouteConfig {
             feed_refresh_secs: 60,
             feed_timeout_ms: 10_000,
             feed_max_age_secs: 600,
-            probe_port: 443,
+            probe_ports: vec![443, 80],
             probe_budget_ms: 150,
             probe_timeout_ms: 2_000,
             reachable_ttl_secs: 300,
@@ -262,6 +265,19 @@ impl Default for RerouteConfig {
             max_concurrent_probes: 64,
         }
     }
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(u16),
+        Many(Vec<u16>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(port) => vec![port],
+        OneOrMany::Many(ports) => ports,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -392,6 +408,17 @@ mod tests {
         assert_eq!(cfg.reroute.redirect_ip, Some(Ipv4Addr::new(192, 0, 2, 53)));
         assert_eq!(cfg.reroute.candidate_ranges, ["198.51.100.0/24".into()]);
         assert_eq!(cfg.reroute.answer_ttl, 60);
+        assert_eq!(cfg.reroute.probe_ports, [443, 80]);
+    }
+
+    #[test]
+    fn probe_ports_accept_the_former_single_port() {
+        let parse = |toml: &str| toml::from_str::<Config>(toml).unwrap().reroute.probe_ports;
+        assert_eq!(
+            parse("[reroute]\nprobe_ports = [8443, 8080]\n"),
+            [8443, 8080]
+        );
+        assert_eq!(parse("[reroute]\nprobe_port = 8443\n"), [8443]);
     }
 
     #[test]

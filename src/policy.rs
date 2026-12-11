@@ -329,7 +329,7 @@ mod tests {
         feed: Option<Arc<Feed>>,
     ) -> (Policy, tokio::net::TcpListener) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        cfg.probe_port = listener.local_addr().unwrap().port();
+        cfg.probe_ports = vec![listener.local_addr().unwrap().port()];
         let proxy = Proxy::new(
             "127.0.0.1:1",
             None,

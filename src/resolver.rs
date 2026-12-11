@@ -501,7 +501,7 @@ mod tests {
         proxy.set_healthy(true);
         let cfg = RerouteConfig {
             candidate_ranges: vec!["127.0.0.0/8".into()],
-            probe_port: listener.local_addr().unwrap().port(),
+            probe_ports: vec![listener.local_addr().unwrap().port()],
             answer_ttl,
             ..Default::default()
         };

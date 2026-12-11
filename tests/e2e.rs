@@ -148,12 +148,12 @@ fn a_answers(resp: &[u8]) -> (Vec<Ipv4Addr>, Vec<u32>) {
 
 const REDIRECT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 
-/// Every IP is a candidate; `probe_port` decides whether they look reachable or blocked.
+/// Every IP is a candidate; `probe_port`, the only port probed, decides whether they look reachable or blocked.
 async fn reroute_config(probe_port: u16) -> Config {
     let mut cfg = Config::default();
     cfg.reroute.redirect_ip = Some(REDIRECT);
     cfg.reroute.candidate_ranges = vec!["0.0.0.0/0".into()];
-    cfg.reroute.probe_port = probe_port;
+    cfg.reroute.probe_ports = vec![probe_port];
     cfg.forwarder.proxy = Some(direct_proxy().await.to_string());
     cfg.forwarder.https_listen = "127.0.0.1:0".parse().unwrap();
     cfg.forwarder.http_listen = "127.0.0.1:0".parse().unwrap();

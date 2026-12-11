@@ -117,7 +117,7 @@ pub struct Detector {
     decisions: Cache<Ipv4Addr, Decision>,
     probes: SingleFlight<Ipv4Addr, Verdict>,
     permits: Semaphore,
-    port: u16,
+    ports: Vec<u16>,
     budget: Duration,
     timeout: Duration,
     reachable_ttl: Duration,
@@ -131,6 +131,7 @@ impl Detector {
         feed: Option<Arc<Feed>>,
         proxy: Option<Arc<Proxy>>,
     ) -> Result<Self> {
+        anyhow::ensure!(!cfg.probe_ports.is_empty(), "probe_ports must name a port");
         let cidrs: Vec<&str> = cfg.candidate_ranges.iter().map(|r| r.range()).collect();
         let substitutes = cfg
             .candidate_ranges
@@ -147,7 +148,7 @@ impl Detector {
                 .build(),
             probes: SingleFlight::default(),
             permits: Semaphore::new(cfg.max_concurrent_probes.max(1)),
-            port: cfg.probe_port,
+            ports: cfg.probe_ports.clone(),
             budget: Duration::from_millis(cfg.probe_budget_ms),
             timeout: Duration::from_millis(cfg.probe_timeout_ms),
             reachable_ttl: Duration::from_secs(cfg.reachable_ttl_secs),
@@ -294,10 +295,10 @@ impl Detector {
         let feed_epoch = self.feed_epoch();
         let verdict = {
             let _permit = self.permits.acquire().await;
-            let connect = TcpStream::connect((ip, self.port));
-            match tokio::time::timeout(self.timeout, connect).await {
-                Ok(Ok(_)) => Verdict::Reachable,
-                _ => self.control(ip).await,
+            if self.connects_directly(ip).await {
+                Verdict::Reachable
+            } else {
+                self.control(ip).await
             }
         };
         let ttl = match verdict {
@@ -326,19 +327,46 @@ impl Detector {
         verdict
     }
 
+    /// Any port is enough: a server may well listen on only some of them, while an ISP block
+    /// cuts every port of the address.
+    async fn connects_directly(&self, ip: Ipv4Addr) -> bool {
+        let attempts = self
+            .ports
+            .iter()
+            .map(|&port| async move { TcpStream::connect((ip, port)).await.is_ok() });
+        tokio::time::timeout(self.timeout, any_succeeds(attempts.collect()))
+            .await
+            .unwrap_or(false)
+    }
+
     /// Retries an unreachable IP through the proxy to tell an ISP block from a dead server.
     /// Without a healthy proxy there is no way to tell, and it counts as blocked.
     async fn control(&self, ip: Ipv4Addr) -> Verdict {
         match &self.proxy {
             Some(proxy) if proxy.is_healthy() => {
-                match proxy.connect(SocketAddr::from((ip, self.port))).await {
-                    Ok(_) => Verdict::Blocked,
-                    Err(_) => Verdict::Down,
+                let attempts = self.ports.iter().map(|&port| {
+                    let proxy = Arc::clone(proxy);
+                    async move { proxy.connect(SocketAddr::from((ip, port))).await.is_ok() }
+                });
+                if any_succeeds(attempts.collect()).await {
+                    Verdict::Blocked
+                } else {
+                    Verdict::Down
                 }
             }
             _ => Verdict::Blocked,
         }
     }
+}
+
+/// Dropping the set on return aborts the attempts still running.
+async fn any_succeeds(mut attempts: JoinSet<bool>) -> bool {
+    while let Some(done) = attempts.join_next().await {
+        if matches!(done, Ok(true)) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -353,7 +381,7 @@ pub(crate) mod testutil {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = RerouteConfig {
             candidate_ranges: vec!["127.0.0.0/8".into()],
-            probe_port: listener.local_addr().unwrap().port(),
+            probe_ports: vec![listener.local_addr().unwrap().port()],
             ..Default::default()
         };
         (Arc::new(Detector::new(&cfg, None, None).unwrap()), listener)
@@ -409,6 +437,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn any_open_port_makes_an_ip_reachable() {
+        let (base, _l) = loopback_detector().await;
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let detector = |ports: Vec<u16>| {
+            let cfg = RerouteConfig {
+                candidate_ranges: vec!["127.0.0.0/8".into()],
+                probe_ports: ports,
+                ..Default::default()
+            };
+            Arc::new(Detector::new(&cfg, None, None).unwrap())
+        };
+        let open = base.ports[0];
+        assert_eq!(
+            detector(vec![closed, open]).check(UP, false).await,
+            Verdict::Reachable
+        );
+        assert_eq!(
+            detector(vec![closed]).check(UP, false).await,
+            Verdict::Blocked
+        );
+    }
+
+    #[test]
+    fn probe_ports_must_not_be_empty() {
+        let cfg = RerouteConfig {
+            probe_ports: Vec::new(),
+            ..Default::default()
+        };
+        assert!(Detector::new(&cfg, None, None).is_err());
+    }
+
+    #[tokio::test]
     async fn budget_bounds_the_wait() {
         let cfg = RerouteConfig {
             candidate_ranges: vec!["192.0.2.0/24".into()],
@@ -432,7 +497,7 @@ mod tests {
         let (base, listener) = loopback_detector().await;
         let cfg = RerouteConfig {
             candidate_ranges: vec!["127.0.0.0/8".into()],
-            probe_port: base.port,
+            probe_ports: base.ports.clone(),
             ..Default::default()
         };
         (

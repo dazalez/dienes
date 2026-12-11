@@ -64,7 +64,9 @@ candidate_ranges = [
 # subdomains, and matches the queried name or any CNAME target in the answer.
 domains = []
 # domains = ["example.com"]
-probe_port = 443
+# Ports probed on each candidate IP, at once: any of them connecting makes it reachable. A server
+# may listen on only some of them, while an ISP block cuts every port of the address.
+probe_ports = [443, 80]
 probe_budget_ms = 150
 probe_timeout_ms = 2000
 reachable_ttl_secs = 300

@@ -107,7 +107,7 @@ Deployment options: plain binary, container (ports published on a LAN IP, or hos
  │        │                                       │  [5] Policy engine <── [4] Detector                     │
  │        │                                       │        │                ├ 4a candidate ranges           │
  │        │                                       │        │                ├ 4b block feed ───(ISP)──> feed
- │        │                                       │        │                ├ 4c TCP probe ────(ISP)──> IP:443
+ │        │                                       │        │                ├ 4c TCP probe ────(ISP)──> IP:443,80
  │        │                                       │        │                └ 4d decision cache             │
  │        │                                       │        v                                                │
  │        │                                       │  [6] Route table  domain → real IPs (TTL)               │
@@ -165,13 +165,15 @@ Status: ✅ implemented · ⏳ pending.
     permanent, and would otherwise force synchronous probes for every candidate. For the LaLiga blocks, [hayahora.futbol](https://hayahora.futbol)
   publishes `estado/blocked-<isp>.txt` (`digi`, `movistar`, `orange`, `vodafone`) and `estado/blocked-any.txt`; the
   per-ISP list is more precise, since the «any» list also holds IPs your ISP does not block.
-- **4c Probe** ✅: TCP connection to `IP:443` from the ISP connection. The query waits at most `probe_budget_ms`
-  (150 ms); past it the IP counts as blocked for that answer while the probe goes on up to `probe_timeout_ms` (2 s)
-  and stores the definitive verdict. Connects → reachable; timeout/RST/error → control probe. Singleflight per IP and
-  a concurrency limit.
-  **Control through the proxy** ✅: an IP unreachable directly is tried with `CONNECT` through the proxy. Reachable
-  there → blocked; unreachable there too → down (rerouting would not help, so the real IP is kept). Without a healthy
-  proxy it counts as blocked.
+- **4c Probe** ✅: TCP connections to every port in `probe_ports` (`IP:443` and `IP:80`) at once, from the ISP
+  connection. The query waits at most `probe_budget_ms` (150 ms); past it the IP counts as blocked for that answer
+  while the probe goes on up to `probe_timeout_ms` (2 s) and stores the definitive verdict. Any port connects →
+  reachable: a server may listen on only some of them, while an ISP block cuts every port of the address (a block of
+  only some ports would go unnoticed). None connects (timeout/RST/error) → control probe on the same ports.
+  Singleflight per IP and a concurrency limit.
+  **Control through the proxy** ✅: an IP unreachable directly is tried with `CONNECT` through the proxy. Any port
+  reachable there → blocked; unreachable there too → down (rerouting would not help, so the real IP is kept). Without
+  a healthy proxy it counts as blocked.
 - **4d Verdict cache** ✅: IP → {reachable | blocked | down} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min).
   Re-probed in the background after 80 % of its lifetime. Verdicts taken before a block started or ended (a feed
   status change) are discarded. With `[storage] path`, verdicts are also written to the database and read back at
