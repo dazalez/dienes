@@ -84,11 +84,31 @@ and any forced minimum TTL: otherwise your DNS could bypass dienes or serve outd
 
 ## Roadmap
 
-- [x] DNS with raced DoH upstreams, caching (negative TTL, prefetch, serve-stale) and coalescing of identical queries
-- [x] Block detector (candidate ranges, probing, verdict cache) and response policy
-- [x] SNI/Host forwarder through an HTTP `CONNECT` proxy, with proxy health checks
-- [ ] Block feed and control checks through the proxy
-- [ ] Prometheus metrics, health endpoints, container image and deployment examples
+Each step is delivered working and tested before the next one starts.
+
+1. [x] **DNS core:** DoH upstreams raced in parallel, caching (negative TTL, prefetch, serve-stale) and coalescing of
+   identical queries.
+2. [x] **Block detection and response policy:** candidate ranges, probes with a per-query budget, verdict cache; blocked
+   IPs are filtered out or the domain is rerouted, and AAAA/HTTPS/SVCB answers follow the A decision.
+3. [x] **Forwarder:** SNI/Host forwarding through an HTTP `CONNECT` proxy, with proxy health checks.
+4. [ ] **Block feed and control checks:**
+   - Choose a public source of currently blocked IPs and settle its format and refresh rate.
+   - Refresh it in the background; listed IPs count as blocked without probing.
+   - Use its «block active» signal: outside a block, unknown candidates get the real IP at once and are probed in the
+     background, so no query waits for a probe.
+   - Control probe through the proxy, to tell «blocked by the ISP» from «server down» and avoid rerouting to dead
+     servers.
+5. [ ] **Observability and packaging:**
+   - Prometheus metrics: DNS latency per path (cache hit, upstream, probe), cache hit ratio, probes and verdicts,
+     rerouted domains, forwarded connections and bytes.
+   - `/healthz` and `/readyz` endpoints (readiness independent of the proxy).
+   - Static binary and minimal container image with root certificates.
+   - Deployment examples: Docker Compose next to gluetun, and Kubernetes with a `LoadBalancer` Service.
+
+Smaller pending items:
+
+- Idle timeout or TCP keepalive for forwarded connections, which today only end when one side closes.
+- Check that UDP 443 to dienes is rejected rather than dropped, so browsers fall back from QUIC to TCP at once.
 
 ## Development
 
