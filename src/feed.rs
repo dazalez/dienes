@@ -50,6 +50,20 @@ struct Snapshot {
     fetched_at: Option<Instant>,
     etag: Option<String>,
     last_modified: Option<String>,
+    /// Why the last refresh failed, if it did.
+    error: Option<String>,
+}
+
+/// State of one list, for the admin UI.
+#[derive(Debug, Clone)]
+pub struct ListState {
+    pub url: String,
+    pub kind: FeedKind,
+    pub fresh: bool,
+    pub age: Option<Duration>,
+    /// Merged ranges of an IP list, or names of a domain list.
+    pub entries: usize,
+    pub error: Option<String>,
 }
 
 impl Snapshot {
@@ -130,6 +144,26 @@ impl Feed {
             })
     }
 
+    pub fn lists_state(&self) -> Vec<ListState> {
+        self.sources
+            .iter()
+            .map(|source| {
+                let state = source.state.read().unwrap();
+                ListState {
+                    url: source.url.to_string(),
+                    kind: source.kind,
+                    fresh: state.is_fresh(self.max_age),
+                    age: state.fetched_at.map(|at| at.elapsed()),
+                    entries: match source.kind {
+                        FeedKind::Ips => state.ips.len(),
+                        FeedKind::Domains => state.domains.len(),
+                    },
+                    error: state.error.clone(),
+                }
+            })
+            .collect()
+    }
+
     fn has(&self, kind: FeedKind) -> bool {
         self.sources.iter().any(|source| source.kind == kind)
     }
@@ -154,6 +188,7 @@ impl Feed {
             let (source, client, max_age) = (source.clone(), self.client.clone(), self.max_age);
             set.spawn(async move {
                 let result = source.refresh(&client, max_age).await;
+                source.state.write().unwrap().error = result.as_ref().err().map(|e| e.to_string());
                 result.map_err(|e| anyhow!("{}: {e}", source.url))
             });
         }
@@ -431,10 +466,14 @@ mod tests {
         let server = FeedServer::start("104.16.0.1\n").await;
         let feed = server.feed(600);
         feed.refresh().await.unwrap();
+        let state = &feed.lists_state()[0];
+        assert!(state.fresh && state.error.is_none());
+        assert_eq!(state.entries, 1);
         server.set(FAIL);
         assert!(feed.refresh().await.is_err());
         assert_eq!(feed.status(), FeedStatus::Active);
         assert!(feed.lists(ip("104.16.0.1")));
+        assert!(feed.lists_state()[0].error.is_some());
     }
 
     #[tokio::test]

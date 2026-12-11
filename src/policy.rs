@@ -6,7 +6,7 @@ use anyhow::Result;
 use tracing::debug;
 
 use crate::config::RerouteConfig;
-use crate::detector::{Detector, Verdict};
+use crate::detector::{Cause, Detector, Verdict};
 use crate::domains::Domains;
 use crate::feed::Feed;
 use crate::metrics::METRICS;
@@ -14,13 +14,61 @@ use crate::proxy::Proxy;
 use crate::routes::RouteTable;
 use crate::wire::{self, RCODE_NOERROR, ResponseInfo};
 
-/// What the policy did to an answer; it travels with the cache entry.
+/// What the policy did to an answer, and why; it travels with the cache entry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
     /// The A answer was replaced (by the forwarder's address or by substitutes), so the other
     /// address types of the name must not be exposed.
     pub replaced: bool,
     pub ttl_cap: Option<u32>,
+    pub decision: Decision,
+    /// How the verdicts behind the decision were reached.
+    pub cause: Cause,
+    /// The name, or a CNAME target, is in `[reroute] domains`.
+    pub configured: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// No candidate address, or a type the policy does not handle.
+    #[default]
+    Untouched,
+    /// Every candidate was kept (reachable or down), with a capped TTL.
+    Kept,
+    /// Blocked addresses were removed, the others kept.
+    Filtered,
+    /// Every address was blocked and was replaced by reachable substitutes.
+    Substituted,
+    /// Every address was blocked: the name points at the forwarder.
+    Rerouted,
+    /// It would have been rerouted, but the proxy is unhealthy: real addresses served.
+    ProxyDown,
+    /// AAAA/HTTPS/SVCB answer emptied because the A answer was replaced.
+    Suppressed,
+}
+
+impl Decision {
+    pub const ALL: [Self; 7] = [
+        Self::Untouched,
+        Self::Kept,
+        Self::Filtered,
+        Self::Substituted,
+        Self::Rerouted,
+        Self::ProxyDown,
+        Self::Suppressed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Untouched => "untouched",
+            Self::Kept => "kept",
+            Self::Filtered => "filtered",
+            Self::Substituted => "substituted",
+            Self::Rerouted => "rerouted",
+            Self::ProxyDown => "proxy_down",
+            Self::Suppressed => "suppressed",
+        }
+    }
 }
 
 pub struct Policy {
@@ -52,6 +100,10 @@ impl Policy {
         })
     }
 
+    pub fn detector(&self) -> &Detector {
+        &self.detector
+    }
+
     /// Changes when the domain feeds may list new names: answers decided before must be
     /// decided again.
     pub fn domains_epoch(&self) -> u64 {
@@ -68,18 +120,24 @@ impl Policy {
         }
         let mut names = wire::cname_targets(&msg, &info);
         names.push(name.to_ascii_lowercase());
+        let named = names.iter().any(|n| self.domains.matches(n));
         let capped = Applied {
-            replaced: false,
             ttl_cap: Some(self.answer_ttl),
+            decision: Decision::Kept,
+            configured: named,
+            ..Applied::default()
         };
 
         if let Some(feed) = &self.feed
             && names.iter().any(|n| feed.lists_domain(n))
         {
+            let capped = Applied {
+                cause: Cause::DomainFeed,
+                ..capped
+            };
             return self.reroute(name, &msg, &info, &ips, capped);
         }
 
-        let named = names.iter().any(|n| self.domains.matches(n));
         let mut candidates: Vec<Ipv4Addr> = ips
             .iter()
             .copied()
@@ -88,16 +146,30 @@ impl Policy {
         candidates.sort_unstable();
         candidates.dedup();
         if candidates.is_empty() {
-            return (msg, Applied::default());
+            return (
+                msg,
+                Applied {
+                    configured: named,
+                    ..Applied::default()
+                },
+            );
         }
 
-        let blocked: HashSet<Ipv4Addr> = self
-            .detector
-            .check_all(&candidates, named)
-            .await
-            .into_iter()
-            .filter_map(|(ip, v)| (v == Verdict::Blocked).then_some(ip))
+        let verdicts = self.detector.check_all(&candidates, named).await;
+        let blocked: HashSet<Ipv4Addr> = verdicts
+            .iter()
+            .filter_map(|&(ip, v, _)| (v == Verdict::Blocked).then_some(ip))
             .collect();
+        // The cause shown is the one behind the verdicts that decided the answer.
+        let decisive =
+            |c: &(Ipv4Addr, Verdict, Cause)| blocked.is_empty() || c.1 == Verdict::Blocked;
+        let cause = verdicts
+            .iter()
+            .filter(|c| decisive(c))
+            .map(|c| c.2)
+            .max()
+            .unwrap_or_default();
+        let capped = Applied { cause, ..capped };
         if blocked.is_empty() {
             return (msg, capped);
         }
@@ -111,6 +183,7 @@ impl Policy {
                     resp,
                     Applied {
                         replaced: true,
+                        decision: Decision::Substituted,
                         ..capped
                     },
                 );
@@ -124,7 +197,11 @@ impl Policy {
         match filtered {
             Some(filtered) => {
                 METRICS.answer_filtered();
-                (filtered, capped)
+                let applied = Applied {
+                    decision: Decision::Filtered,
+                    ..capped
+                };
+                (filtered, applied)
             }
             None => (msg, capped),
         }
@@ -140,7 +217,11 @@ impl Policy {
         capped: Applied,
     ) -> (Vec<u8>, Applied) {
         if !self.proxy.is_healthy() {
-            return (msg.to_vec(), capped);
+            let applied = Applied {
+                decision: Decision::ProxyDown,
+                ..capped
+            };
+            return (msg.to_vec(), applied);
         }
         self.routes.insert(name, ips);
         METRICS.answer_rerouted();
@@ -150,6 +231,7 @@ impl Policy {
             resp,
             Applied {
                 replaced: true,
+                decision: Decision::Rerouted,
                 ..capped
             },
         )
@@ -170,7 +252,7 @@ impl Policy {
             .check_all(&substitutes, true)
             .await
             .into_iter()
-            .filter_map(|(ip, v)| (v == Verdict::Reachable).then_some(ip))
+            .filter_map(|(ip, v, _)| (v == Verdict::Reachable).then_some(ip))
             .collect();
         (!reachable.is_empty()).then_some(reachable)
     }
@@ -179,8 +261,21 @@ impl Policy {
     /// A answer of the same name: a replaced answer must not leak other addresses or ECH keys.
     pub fn apply_derived(&self, msg: Vec<u8>, a: Applied) -> (Vec<u8>, Applied) {
         match wire::parse_response(&msg) {
-            Some(info) if a.replaced => (wire::nodata_response(&msg, &info), a),
-            _ => (msg, a),
+            Some(info) if a.replaced => {
+                let applied = Applied {
+                    decision: Decision::Suppressed,
+                    ..a
+                };
+                (wire::nodata_response(&msg, &info), applied)
+            }
+            _ => (
+                msg,
+                Applied {
+                    decision: Decision::Untouched,
+                    cause: Cause::None,
+                    ..a
+                },
+            ),
         }
     }
 }
@@ -283,6 +378,12 @@ mod tests {
         assert_eq!(out, msg);
         assert_eq!(applied.ttl_cap, Some(60));
         assert!(!applied.replaced);
+        assert_eq!(
+            (applied.decision, applied.cause),
+            (Decision::Kept, Cause::Probed)
+        );
+        let (_, again) = p.apply_a("example.com", msg).await;
+        assert_eq!(again.cause, Cause::Cached);
     }
 
     #[tokio::test]
@@ -299,6 +400,7 @@ mod tests {
             [Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 1)]
         );
         assert!(!applied.replaced);
+        assert_eq!(applied.decision, Decision::Filtered);
         assert!(p.routes.get("example.com").is_none());
     }
 
@@ -314,6 +416,10 @@ mod tests {
         assert_eq!(ips(&out), [REDIRECT]);
         assert!(applied.replaced);
         assert_eq!(
+            (applied.decision, applied.cause),
+            (Decision::Rerouted, Cause::Probed)
+        );
+        assert_eq!(
             p.routes.get("www.example.com").unwrap()[..],
             [Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::new(127, 0, 0, 3)]
         );
@@ -327,6 +433,7 @@ mod tests {
         let (out, applied) = p.apply_a("example.com", msg.clone()).await;
         assert_eq!(out, msg);
         assert!(!applied.replaced);
+        assert_eq!(applied.decision, Decision::ProxyDown);
         assert!(p.routes.get("example.com").is_none());
     }
 
@@ -337,16 +444,33 @@ mod tests {
         let rerouted = Applied {
             replaced: true,
             ttl_cap: Some(60),
+            decision: Decision::Rerouted,
+            cause: Cause::IpFeed,
+            configured: false,
         };
         let (out, applied) = p.apply_derived(msg.clone(), rerouted);
         assert_eq!(parse_response(&out).unwrap().records.len(), 1); // only the OPT record
-        assert_eq!(applied, rerouted);
+        assert_eq!(
+            applied,
+            Applied {
+                decision: Decision::Suppressed,
+                ..rerouted
+            }
+        );
 
         let capped = Applied {
-            replaced: false,
             ttl_cap: Some(60),
+            decision: Decision::Kept,
+            cause: Cause::Probed,
+            ..Applied::default()
         };
-        assert_eq!(p.apply_derived(msg.clone(), capped), (msg, capped));
+        let (out, applied) = p.apply_derived(msg.clone(), capped);
+        assert_eq!(out, msg);
+        assert_eq!(applied.ttl_cap, Some(60));
+        assert_eq!(
+            (applied.decision, applied.cause),
+            (Decision::Untouched, Cause::None)
+        );
     }
 
     #[tokio::test]
@@ -361,7 +485,7 @@ mod tests {
         let msg = a_response("www.example.com", &[[127, 0, 0, 2]], 300);
         let (out, applied) = p.apply_a("www.example.com", msg).await;
         assert_eq!(ips(&out), [REDIRECT]);
-        assert!(applied.replaced);
+        assert!(applied.replaced && applied.configured);
 
         let msg = cname_response("alias.test", "cdn.Example.com", &[[127, 0, 0, 3]]);
         let (out, _) = p.apply_a("alias.test", msg).await;
@@ -388,11 +512,13 @@ mod tests {
         let msg = a_response("example.com", &[[127, 0, 0, 2]], 300);
         assert_eq!(ips(&p.apply_a("example.com", msg).await.0), [REDIRECT]);
         let msg = a_response("other.test", &[[127, 0, 0, 4]], 300);
+        let (out, applied) = p.apply_a("other.test", msg).await;
         assert_eq!(
-            ips(&p.apply_a("other.test", msg).await.0),
+            ips(&out),
             [Ipv4Addr::new(127, 0, 0, 4)],
             "unnamed candidates still take the shortcut"
         );
+        assert_eq!(applied.cause, Cause::Deferred);
     }
 
     #[tokio::test]
@@ -410,11 +536,13 @@ mod tests {
         let (out, applied) = p.apply_a("www.example.com", msg.clone()).await;
         assert_eq!(ips(&out), [REDIRECT], "reachable, rerouted anyway");
         assert!(applied.replaced);
+        assert_eq!(applied.cause, Cause::DomainFeed);
 
         p.proxy.set_healthy(false);
         let (out, applied) = p.apply_a("www.example.com", msg.clone()).await;
         assert_eq!(out, msg);
         assert!(!applied.replaced);
+        assert_eq!(applied.decision, Decision::ProxyDown);
     }
 
     #[tokio::test]
@@ -429,13 +557,9 @@ mod tests {
         let msg = a_response("example.com", &[[127, 0, 0, 2], [127, 0, 0, 3]], 300);
         let (out, applied) = p.apply_a("example.com", msg).await;
         assert_eq!(ips(&out), [Ipv4Addr::LOCALHOST]);
-        assert_eq!(
-            applied,
-            Applied {
-                replaced: true,
-                ttl_cap: Some(60)
-            }
-        );
+        assert!(applied.replaced);
+        assert_eq!(applied.ttl_cap, Some(60));
+        assert_eq!(applied.decision, Decision::Substituted);
         assert!(p.routes.get("example.com").is_none());
     }
 

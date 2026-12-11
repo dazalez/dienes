@@ -28,6 +28,49 @@ pub enum Verdict {
     Down,
 }
 
+/// How a verdict was reached, from the least to the most telling for the answer it decides.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause {
+    #[default]
+    None,
+    /// Reused from the verdict cache.
+    Cached,
+    /// Probed while the query waited, within the budget.
+    Probed,
+    /// No block active: answered at once while a background probe runs.
+    Deferred,
+    /// The probe outlasted the budget: blocked for this answer.
+    OverBudget,
+    /// Listed by an IP feed.
+    IpFeed,
+    /// The name is listed by a domain feed (decided by the policy, never by the detector).
+    DomainFeed,
+}
+
+impl Cause {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Cached => "cached",
+            Self::Probed => "probed",
+            Self::Deferred => "deferred",
+            Self::OverBudget => "over_budget",
+            Self::IpFeed => "ip_feed",
+            Self::DomainFeed => "domain_feed",
+        }
+    }
+}
+
+impl Verdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reachable => "reachable",
+            Self::Blocked => "blocked",
+            Self::Down => "down",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Decision {
     verdict: Verdict,
@@ -121,39 +164,55 @@ impl Detector {
         self: &Arc<Self>,
         ips: &[Ipv4Addr],
         wait: bool,
-    ) -> Vec<(Ipv4Addr, Verdict)> {
-        let known: Option<Vec<_>> = ips.iter().map(|&ip| Some((ip, self.known(ip)?))).collect();
+    ) -> Vec<(Ipv4Addr, Verdict, Cause)> {
+        let known: Option<Vec<_>> = ips
+            .iter()
+            .map(|&ip| self.recall(ip).map(|(v, c)| (ip, v, c)))
+            .collect();
         if let Some(verdicts) = known {
             return verdicts;
         }
         let mut set = JoinSet::new();
         for &ip in ips {
             let this = Arc::clone(self);
-            set.spawn(async move { (ip, this.check(ip, wait).await) });
+            set.spawn(async move {
+                let (verdict, cause) = this.judge(ip, wait).await;
+                (ip, verdict, cause)
+            });
         }
         set.join_all().await
     }
 
+    #[cfg(test)]
     pub async fn check(self: &Arc<Self>, ip: Ipv4Addr, wait: bool) -> Verdict {
-        if let Some(verdict) = self.known(ip) {
-            return verdict;
+        self.judge(ip, wait).await.0
+    }
+
+    async fn judge(self: &Arc<Self>, ip: Ipv4Addr, wait: bool) -> (Verdict, Cause) {
+        if let Some(known) = self.recall(ip) {
+            return known;
         }
         // Outside a block, answering at once matters more than catching an unlisted block on
         // the first query: the probe still runs and its verdict applies from the next one.
         if !wait && self.feed.as_ref().map(|f| f.status()) == Some(FeedStatus::Inactive) {
             self.spawn_probe(ip);
-            return Verdict::Reachable;
+            return (Verdict::Reachable, Cause::Deferred);
         }
         // The probe keeps running past the budget and stores the definitive verdict.
         match tokio::time::timeout(self.budget, self.spawn_probe(ip)).await {
-            Ok(Ok(verdict)) => verdict,
-            _ => Verdict::Blocked,
+            Ok(Ok(verdict)) => (verdict, Cause::Probed),
+            _ => (Verdict::Blocked, Cause::OverBudget),
         }
     }
 
+    #[cfg(test)]
     fn known(self: &Arc<Self>, ip: Ipv4Addr) -> Option<Verdict> {
+        self.recall(ip).map(|(verdict, _)| verdict)
+    }
+
+    fn recall(self: &Arc<Self>, ip: Ipv4Addr) -> Option<(Verdict, Cause)> {
         if self.listed(ip) {
-            return Some(Verdict::Blocked);
+            return Some((Verdict::Blocked, Cause::IpFeed));
         }
         let decision = self
             .decisions
@@ -164,7 +223,17 @@ impl Detector {
         if aged && !self.probes.is_running(&ip) {
             self.spawn_probe(ip);
         }
-        Some(decision.verdict)
+        Some((decision.verdict, Cause::Cached))
+    }
+
+    /// Cached verdicts: address, verdict, age and lifetime.
+    pub fn verdicts(&self) -> Vec<(Ipv4Addr, Verdict, Duration, Duration)> {
+        let epoch = self.feed_epoch();
+        self.decisions
+            .iter()
+            .filter(|(_, d)| d.feed_epoch == epoch)
+            .map(|(ip, d)| (*ip, d.verdict, d.stored_at.elapsed(), d.ttl))
+            .collect()
     }
 
     fn spawn_probe(self: &Arc<Self>, ip: Ipv4Addr) -> JoinHandle<Verdict> {
@@ -270,11 +339,16 @@ mod tests {
     async fn check_all_mixes_verdicts() {
         let (d, _l) = loopback_detector().await;
         let mut verdicts = d.check_all(&[UP, DOWN], false).await;
-        verdicts.sort_by_key(|(ip, _)| *ip);
+        verdicts.sort_by_key(|(ip, ..)| *ip);
         assert_eq!(
             verdicts,
-            [(UP, Verdict::Reachable), (DOWN, Verdict::Blocked)]
+            [
+                (UP, Verdict::Reachable, Cause::Probed),
+                (DOWN, Verdict::Blocked, Cause::Probed)
+            ]
         );
+        let again = d.check_all(&[UP], false).await;
+        assert_eq!(again, [(UP, Verdict::Reachable, Cause::Cached)]);
     }
 
     #[tokio::test]

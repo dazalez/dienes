@@ -224,6 +224,15 @@ async fn rerouting_requires_a_proxy() {
 }
 
 #[tokio::test]
+async fn the_admin_ui_needs_the_metrics_listener() {
+    let mut cfg = Config::default();
+    cfg.admin.enabled = true;
+    cfg.metrics.enabled = false;
+    let err = dienes::bind(&cfg).await.err().expect("bind must fail");
+    assert!(err.to_string().contains("[metrics]"), "{err}");
+}
+
+#[tokio::test]
 async fn malformed_query_gets_formerr() {
     let (udp_addr, _) = start(false).await;
     let mut msg = query(5, "a.b", 1);

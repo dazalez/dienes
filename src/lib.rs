@@ -6,6 +6,7 @@ pub mod cache;
 pub mod config;
 pub mod detector;
 pub mod domains;
+pub mod events;
 pub mod feed;
 pub mod forwarder;
 pub mod metrics;
@@ -17,16 +18,19 @@ pub mod routes;
 pub mod server;
 pub mod singleflight;
 pub mod sniff;
+pub mod stats;
 pub mod upstream;
+pub mod web;
 pub mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::admin::Admin;
 use crate::config::Config;
+use crate::events::Recorder;
 use crate::feed::Feed;
 use crate::forwarder::Forwarder;
 use crate::policy::Policy;
@@ -34,14 +38,44 @@ use crate::proxy::Proxy;
 use crate::resolver::Resolver;
 use crate::routes::RouteTable;
 use crate::server::Server;
+use crate::stats::Stats;
 use crate::upstream::Upstream;
+use crate::web::{Credentials, Sources, Web};
+
+/// Query events waiting for the admin UI; past this they are dropped, never waited for.
+const EVENT_QUEUE: usize = 8_192;
 
 /// Builds every component and binds the sockets, without connecting to upstreams or the
 /// proxy yet.
 pub async fn bind(cfg: &Config) -> Result<Server> {
     let upstream = Upstream::new(&cfg.upstream)?;
-    let (policy, forwarder, feed) = match cfg.reroute.redirect_ip {
-        None => (None, None, None),
+    let admin_ui = match cfg.admin.enabled {
+        true if !cfg.metrics.enabled => bail!("[admin] enabled needs [metrics] enabled"),
+        true => Some(Credentials::from_env()?),
+        false => None,
+    };
+    let stats = admin_ui.as_ref().map(|_| {
+        let log_size = if cfg.admin.query_log {
+            cfg.admin.query_log_size
+        } else {
+            0
+        };
+        Arc::new(Stats::new(
+            upstream.names(),
+            log_size,
+            cfg.admin.connection_log_size,
+        ))
+    });
+    let (recorder, events) = match &stats {
+        Some(s) if s.query_log_enabled() => {
+            let (recorder, rx) = Recorder::channel(EVENT_QUEUE);
+            (Some(recorder), Some(rx))
+        }
+        _ => (None, None),
+    };
+
+    let (policy, forwarder, feed, routes, proxy) = match cfg.reroute.redirect_ip {
+        None => (None, None, None, None, None),
         Some(redirect_ip) => {
             let proxy = Arc::new(Proxy::from_config(&cfg.forwarder)?);
             let feed = Feed::new(&cfg.reroute)?.map(Arc::new);
@@ -55,14 +89,40 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
                 proxy.clone(),
                 feed.clone(),
             )?;
-            let forwarder = Forwarder::bind(&cfg.forwarder, routes, proxy).await?;
-            (Some(policy), Some(forwarder), feed)
+            let mut forwarder =
+                Forwarder::bind(&cfg.forwarder, routes.clone(), proxy.clone()).await?;
+            if let Some(stats) = &stats {
+                forwarder = forwarder.with_stats(stats.clone());
+            }
+            (
+                Some(policy),
+                Some(forwarder),
+                feed,
+                Some(routes),
+                Some(proxy),
+            )
         }
     };
-    let resolver = Arc::new(Resolver::new(upstream, policy, &cfg.cache));
+    let mut resolver = Resolver::new(upstream, policy, &cfg.cache);
+    if let Some(recorder) = recorder {
+        resolver = resolver.with_recorder(recorder);
+    }
+    let resolver = Arc::new(resolver);
     let admin = match cfg.metrics.enabled {
         true => Some(Admin::bind(cfg.metrics.listen).await?),
         false => None,
+    };
+    let admin = match (admin, admin_ui, stats) {
+        (Some(admin), Some(credentials), Some(stats)) => {
+            let sources = Sources {
+                resolver: resolver.clone(),
+                routes,
+                proxy,
+                feed: feed.clone(),
+            };
+            Some(admin.with_web(Web::new(&cfg.admin, credentials, stats, events, sources)))
+        }
+        (admin, ..) => admin,
     };
     Server::bind(&cfg.server, resolver, forwarder, feed, admin).await
 }

@@ -113,7 +113,7 @@ Deployment options: plain binary, container (ports published on a LAN IP, or hos
  │        │                                       │  [6] Route table  domain → real IPs (TTL)               │
  │        │  TCP :443/:80 (rerouted domains)      │        │                                                │
  │        │ ────────────────────────────────────> │ [7] SNI/Host forwarder ─CONNECT IP:443─> HTTP proxy ─> VPN ─> destination
- └────────┘                                       │ [8] Metrics / health                                    │
+ └────────┘                                       │ [8] Metrics / health / web UI                           │
                                                   └─────────────────────────────────────────────────────────┘
 ```
 
@@ -231,13 +231,41 @@ Per response:
   the hot path) and a small built-in HTTP server:
   - `dienes_dns_queries_total{transport,path}` and the `dienes_dns_duration_seconds{path}` histogram, with `path` one
     of `cache`, `resolved`, `stale`, `failed`, `local`;
+  - `dienes_dns_answers_total{decision}`: what the policy did to each answer, one of `untouched`, `kept`, `filtered`,
+    `substituted`, `rerouted`, `proxy_down` (would have been rerouted) or `suppressed` (AAAA/HTTPS/SVCB emptied);
   - `dienes_upstream_failures_total`, `dienes_probes_total{verdict}`, `dienes_rerouted_answers_total`,
     `dienes_substituted_answers_total`, `dienes_filtered_answers_total`;
   - `dienes_forwarded_connections_total{protocol}`, `dienes_forwarded_connections_active`,
     `dienes_forward_rejected_total`, `dienes_forwarded_bytes_total{direction}`;
-  - `dienes_proxy_healthy` and `dienes_feed_status` (IP feeds: 0 unknown, 1 no active block, 2 block active).
+  - `dienes_proxy_healthy` and `dienes_feed_status` (IP feeds: 0 unknown, 1 no active block, 2 block active);
+  - `dienes_admin_events_dropped_total`: query events the web UI lost because its queue was full.
 - `/healthz`: alive. `/readyz`: serving DNS; it does **not** depend on the proxy.
 - Structured logs; queries are not logged by default.
+
+#### Web administration ✅
+Optional (`[admin] enabled`), on the same listener: a single-page app (Vue, naive-ui, ECharts; in English and Spanish,
+following the browser's language until one is picked) built from `web/` and embedded in the binary, and a JSON API
+under `/api/`. Everything but the login needs a session: a random token in an
+`HttpOnly`, `SameSite=Strict` cookie, created by logging in with `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`
+(compared in constant time; a failed login waits 1 s). Login and logout only take JSON bodies, which a cross-site
+page cannot send without a CORS preflight. `/metrics`, `/healthz` and `/readyz` stay open.
+
+Nothing it shows costs the DNS path anything it has to wait for:
+- **Time series:** every 10 s a background task snapshots the counters above and adds the differences to three
+  in-memory series: 10 s steps for an hour, 1 min for a day and 1 h for 30 days.
+- **Query log** (`[admin] query_log`, off by default: queries are private): each answer, the fast path included,
+  pushes a fixed-size event (question, client, path, the policy's decision and its cause, upstream and its time,
+  up to four answer addresses) into a bounded queue with `try_send`: no waiting and no allocation, and when the queue
+  is full the event is dropped and counted. A background task keeps the last `query_log_size` queries and counts
+  names, changed names, clients and types in 10-minute buckets for the top lists (24 h, at most 2 000 names per
+  bucket). Measured: a cache hit takes +0.2 µs with it on (~0.3 µs → ~0.5 µs inside dienes).
+- **Decision and cause:** the policy stores in each cache entry what it did and how the deciding verdicts were
+  reached (a domain feed, an IP feed, a probe within the budget, a probe past it, a cached verdict, or no block
+  active), so a cache hit reports them by copying a few bytes.
+- **Connections:** the forwarder records open tunnels and, once closed or rejected (no name, domain not rerouted,
+  proxy failure, connection limit), the last `connection_log_size` of them.
+- **State:** the route table, the cached verdicts, each feed list (freshness, entries, last error) and the proxy
+  are read when a page asks for them.
 
 ## Configuration
 
@@ -258,7 +286,8 @@ from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`, never from the file. S
 | Cache | `moka` (sync, per-entry expiry) |
 | SNI | Minimal in-house ClientHello parser |
 | Forwarder | `tokio::net` + bidirectional copy |
-| Image | Release build on Debian, run on distroless `cc` as non-root, with root certificates |
+| Admin UI | Vue, Vite, naive-ui and ECharts, embedded with `include_bytes!` by `build.rs`; JSON through `serde_json` |
+| Image | Web UI built with Node, release build on Debian, run on distroless `cc` as non-root, with root certificates |
 
 ## Latency budget (indicative)
 
@@ -278,7 +307,8 @@ To reduce the last item: a WireGuard VPN and a nearby exit server.
 - Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes.
 - With a DNS server in front, a decision change takes at most the served TTL to show (60 s for rerouted answers),
   provided that server has no optimistic caching or forced minimum TTL.
-- Single instance: state (caches, route table) lives in process memory.
+- Single instance: state (caches, route table, the admin UI's series and logs) lives in process memory and is lost on
+  restart.
 - The block feed may go down or change format; probing keeps working without it.
 - Outside an active block, the first query for an IP blocked by the ISP but missing from the feed gets the real IP;
   its background probe fixes the following queries. Names in `domains` are always probed synchronously instead.

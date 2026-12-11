@@ -1,0 +1,272 @@
+export default {
+  nav: {
+    overview: "Resumen",
+    queries: "Consultas",
+    routing: "Desvío",
+    detector: "Detector",
+    theme: "Tema",
+    themes: { light: "Claro", dark: "Oscuro", auto: "Sistema" },
+    language: "Idioma",
+    logout: "Cerrar la sesión de {user}"
+  },
+  login: {
+    username: "Usuario",
+    password: "Contraseña",
+    submit: "Entrar",
+    wrong: "Usuario o contraseña incorrectos."
+  },
+  common: {
+    refresh: "Actualizar",
+    nothing: "Nada todavía",
+    ago: "hace {time}",
+    live: "En vivo",
+    paused: "En pausa",
+    rerouting_off: "El desvío está desactivado"
+  },
+  overview: {
+    title: "Resumen",
+    subtitle: "Cómo ha respondido dienes y qué ha desviado. Se actualiza cada {secs} s.",
+    ranges: { "1h": "1 hora", "24h": "24 horas", "7d": "7 días", "30d": "30 días" },
+    load_error: "No se pueden cargar las estadísticas",
+    status: {
+      proxy: "Proxy",
+      feed: "Feed de IPs bloqueadas",
+      query_log: "Registro de consultas",
+      uptime: "En marcha",
+      upstreams: "Upstreams",
+      rerouting_off: "Desvío desactivado",
+      checking: "Comprobando",
+      healthy: "Funciona",
+      unhealthy: "No funciona: desvío en pausa",
+      block_active: "Bloqueo activo",
+      no_block: "Sin bloqueo",
+      unavailable: "No disponible",
+      not_configured: "Sin configurar",
+      on: "Activado",
+      off: "Desactivado"
+    },
+    kpi: {
+      queries: "Consultas",
+      queries_caption: "{n} por minuto",
+      queries_help: "Consultas DNS respondidas en el periodo elegido.",
+      cache: "Aciertos de caché",
+      cache_caption: "{n} respondidas desde la caché",
+      cache_help: "Parte de las consultas respondidas desde la caché de dienes, el camino más rápido.",
+      latency: "Latencia media",
+      latency_caption: "p95 {value}",
+      latency_help:
+        "Tiempo desde que llega una consulta hasta que sale su respuesta, dentro de dienes. El p95 se estima a partir de los intervalos del histograma.",
+      changed: "Respuestas cambiadas",
+      changed_caption: "{rerouted} desviadas · {substituted} sustituidas · {filtered} filtradas",
+      changed_help:
+        "Respuestas que la política reescribió porque había direcciones bloqueadas: desviadas al proxy, sustituidas o filtradas.",
+      tunnels: "Túneles",
+      tunnels_caption: "{rejected} rechazadas · {open} abiertos ahora",
+      tunnels_help: "Conexiones a dominios desviados que el forwarder llevó a través del proxy.",
+      traffic: "Tráfico por el proxy",
+      traffic_help: "Bytes de los túneles que terminaron en el periodo.",
+      probes: "Sondas",
+      probes_caption: "{blocked} bloqueadas · {reachable} alcanzables · {down} caídas",
+      probes_help: "Pruebas de conexión TCP a direcciones candidatas, por veredicto.",
+      failures: "Fallos de upstream",
+      failures_caption: "{stale} servidas caducadas · {failed} fallidas",
+      failures_help: "Consultas que ningún upstream DoH pudo responder."
+    },
+    charts: {
+      paths: "Consultas por camino",
+      decisions: "Respuestas cambiadas por la política",
+      latency: "Latencia",
+      mean: "Media",
+      traffic: "Tráfico por el proxy",
+      other: "Otros"
+    },
+    tops_off_title: "Las listas de más consultados están desactivadas",
+    tops_off:
+      "Las listas de dominios y clientes más frecuentes necesitan el registro de consultas, desactivado por defecto porque las consultas DNS son privadas. Actívalo con <code>query_log = true</code> en la sección <code>[admin]</code>.",
+    tops_window: "Las listas cubren los últimos {time} (como mucho 24 h).",
+    top_domains: "Dominios más consultados",
+    top_changed: "Dominios más cambiados",
+    top_clients: "Clientes más activos",
+    record_types: "Tipos de registro"
+  },
+  queries: {
+    title: "Consultas",
+    subtitle: "Cada consulta respondida, de la más reciente a la más antigua. Despliega una fila para ver el camino que siguió dentro de dienes.",
+    off_title: "El registro de consultas está desactivado",
+    off: "dienes no guarda las consultas DNS salvo que se le pida, porque son privadas. Actívalo con <code>query_log = true</code> en la sección <code>[admin]</code>; se guardan en memoria las últimas <code>query_log_size</code> consultas.",
+    load_error: "No se pueden cargar las consultas",
+    search: "Dominio o cliente",
+    decision: "Decisión",
+    path: "Camino",
+    type: "Tipo",
+    count: "{n} consultas",
+    columns: {
+      time: "Hora",
+      client: "Cliente",
+      name: "Nombre",
+      type: "Tipo",
+      path: "Camino",
+      decision: "Decisión",
+      answer: "Respuesta",
+      elapsed: "Tiempo"
+    },
+    no_records: "sin registros"
+  },
+  flow: {
+    received: "Recibida por {transport} desde {client}.",
+    unparsed: "(consulta ilegible)",
+    local_title: "Respondida por el propio dienes",
+    local: "Consulta mal formada, opcode no soportado o el canario de DoH de Firefox: no hay nada que resolver.",
+    cache_title: "Acierto de caché",
+    cache:
+      "La respuesta estaba en la caché de dienes: se sirvió al momento, con el TTL que le quedaba. La decisión de la política de abajo se tomó cuando se guardó.",
+    miss_title: "Fallo de caché",
+    miss: "No estaba en caché, o había caducado.",
+    upstream_title: "Resuelta por {upstream}",
+    upstream: "Por DoH, en carrera contra todos los upstreams; este respondió primero.",
+    kept_title: "Respuesta del upstream reutilizada",
+    kept: "La respuesta del upstream se guarda durante su TTL real, así que la política se volvió a aplicar sobre ella sin preguntar a ningún upstream.",
+    stale_title: "Los upstreams fallaron",
+    stale: "Ningún upstream respondió a tiempo: se sirvió la última respuesta conocida con un TTL corto (serve-stale, RFC 8767).",
+    failed_title: "Los upstreams fallaron",
+    failed: "Ningún upstream respondió y no había respuesta anterior: SERVFAIL.",
+    policy_title: "Política: {decision}",
+    cause: "Decidido por {cause}.",
+    configured:
+      "El nombre (o un destino CNAME) está entre los dominios configurados, así que sus direcciones siempre se comprueban.",
+    ttl_cap: "TTL limitado a {ttl} s para que la decisión se revise pronto.",
+    answered_title: "Respondida {rcode}",
+    served: "Servido: {answer}.",
+    no_a: "sin registros A",
+    rerouted:
+      " Las conexiones a este nombre llegan ahora al forwarder de dienes, que las lleva por el proxy (ver Desvío).",
+    in_dienes: "{time} en dienes"
+  },
+  routing: {
+    title: "Desvío",
+    subtitle: "Dominios respondidos con la dirección de dienes, y las conexiones que su forwarder llevó por el proxy.",
+    load_error: "No se pueden cargar las rutas",
+    off: "Configura <code>redirect_ip</code> en <code>[reroute]</code> y <code>proxy</code> en <code>[forwarder]</code> para desviar los dominios bloqueados.",
+    routes: "Tabla de rutas",
+    domain: "Dominio",
+    routes_help:
+      "El forwarder solo acepta estos nombres, y se conecta a sus direcciones reales a través del proxy. Una ruta dura un tiempo después de la última respuesta desviada, porque los clientes guardan las respuestas en caché.",
+    open: "Túneles abiertos",
+    recent: "Conexiones recientes",
+    columns: {
+      domain: "Dominio",
+      addresses: "Direcciones reales",
+      expires: "Caduca en",
+      started: "Inicio",
+      client: "Cliente",
+      protocol: "Protocolo",
+      target: "Destino",
+      open_for: "Abierto desde hace",
+      result: "Resultado",
+      traffic: "Tráfico"
+    },
+    closed_after: "Cerrada tras {time}"
+  },
+  detector: {
+    title: "Detector",
+    subtitle: "Lo que dienes sabe de las direcciones bloqueadas: feeds de bloqueos, el proxy y los veredictos de las sondas en caché.",
+    load_error: "No se puede cargar el estado del detector",
+    off: "No se sondea nada mientras <code>redirect_ip</code> no esté configurado en <code>[reroute]</code>.",
+    proxy: "Proxy",
+    proxy_help: "Estado del proxy CONNECT, comprobado periódicamente. Mientras falla, no se desvía nada.",
+    checking: "Comprobando",
+    healthy: "Funciona",
+    unhealthy: "No funciona",
+    cached: "veredictos en caché",
+    blocked: "Direcciones bloqueadas",
+    blocked_help: "Direcciones inalcanzables desde la conexión del ISP pero alcanzables a través del proxy.",
+    reachable: "Direcciones alcanzables",
+    reachable_help: "Direcciones candidatas que aceptaron una conexión TCP directa.",
+    down: "Direcciones caídas",
+    down_help:
+      "Inalcanzables directamente y a través del proxy: el propio servidor está caído, así que desviar no ayudaría.",
+    feeds: "Feeds de bloqueos",
+    no_feeds: "No hay ningún feed configurado",
+    verdicts: "Veredictos de las sondas",
+    all: "Todos",
+    address: "Dirección",
+    columns: {
+      list: "Lista",
+      type: "Tipo",
+      state: "Estado",
+      entries: "Entradas",
+      fetched: "Descargada",
+      error: "Último error",
+      address: "Dirección",
+      verdict: "Veredicto",
+      probed: "Sondeada",
+      expires: "Caduca en"
+    },
+    ips: "IPs",
+    domains: "Dominios",
+    up_to_date: "Al día",
+    never: "Nunca descargada",
+    out_of_date: "Desactualizada",
+    verdict: { blocked: "Bloqueada", reachable: "Alcanzable", down: "Caída" }
+  },
+  paths: {
+    cache: { label: "Caché", help: "Respondida desde la caché de dienes, sin esperar a nada." },
+    resolved: {
+      label: "Resuelta",
+      help: "No estaba en caché (o había caducado): resuelta en ese momento, mediante un upstream DoH o con la respuesta del upstream guardada."
+    },
+    stale: {
+      label: "Caducada",
+      help: "Los upstreams fallaron: se sirvió la última respuesta conocida con un TTL corto (RFC 8767)."
+    },
+    failed: { label: "Fallida", help: "No se pudo resolver nada: SERVFAIL." },
+    local: {
+      label: "Local",
+      help: "Respondida por el propio dienes: consultas mal formadas, opcodes no soportados o el canario de DoH de Firefox."
+    }
+  },
+  decisions: {
+    untouched: {
+      label: "Sin cambios",
+      help: "Ninguna dirección candidata (o un tipo de registro que la política no trata): servida tal como la envió el upstream."
+    },
+    kept: {
+      label: "Conservada",
+      help: "Sus direcciones podían estar bloqueadas, pero todas eran alcanzables (o estaban caídas de todos modos): servida tal cual, con un TTL corto."
+    },
+    filtered: {
+      label: "Filtrada",
+      help: "Algunas direcciones estaban bloqueadas y se quitaron; se sirvieron las alcanzables."
+    },
+    substituted: {
+      label: "Sustituida",
+      help: "Todas las direcciones estaban bloqueadas: se sirvió en su lugar un sustituto alcanzable de su rango, sin usar el proxy."
+    },
+    rerouted: {
+      label: "Desviada",
+      help: "Todas las direcciones estaban bloqueadas, o el nombre está en un feed de dominios: la respuesta apunta a dienes, cuyo forwarder lleva el tráfico por el proxy."
+    },
+    proxy_down: {
+      label: "Proxy caído",
+      help: "Se habría desviado, pero el proxy no funciona: se sirvieron las direcciones reales (bloqueadas)."
+    },
+    suppressed: {
+      label: "Suprimida",
+      help: "Respuesta AAAA/HTTPS/SVCB vaciada porque se reemplazó la respuesta A del mismo nombre."
+    }
+  },
+  causes: {
+    cached: "un veredicto de sonda en caché",
+    probed: "una sonda que la consulta esperó",
+    deferred: "no había bloqueo activo: se sirvieron las direcciones reales al momento mientras una sonda corre en segundo plano",
+    over_budget: "una sonda que superó el presupuesto de tiempo, así que la dirección se dio por bloqueada",
+    ip_feed: "un feed de bloqueos que incluye la dirección",
+    domain_feed: "un feed de dominios que incluye el nombre"
+  },
+  reject: {
+    busy: "Demasiadas conexiones",
+    handshake: "Sin SNI de TLS ni Host de HTTP a tiempo",
+    not_rerouted: "El dominio no está desviado",
+    proxy: "El proxy no pudo llegar al destino"
+  }
+}

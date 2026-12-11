@@ -1,8 +1,8 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -13,6 +13,7 @@ use crate::metrics::{METRICS, Protocol};
 use crate::proxy::Proxy;
 use crate::routes::RouteTable;
 use crate::sniff::{self, MAX_SNIFF, Sniffed};
+use crate::stats::Stats;
 
 pub struct Forwarder {
     https: TcpListener,
@@ -29,6 +30,42 @@ struct Shared {
     handshake_timeout: Duration,
     tls_port: u16,
     http_port: u16,
+    stats: Option<Arc<Stats>>,
+}
+
+/// Why a connection was closed without a tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reject {
+    Busy,
+    Handshake,
+    NotRerouted,
+    Proxy,
+}
+
+impl Reject {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Handshake => "handshake",
+            Self::NotRerouted => "not_rerouted",
+            Self::Proxy => "proxy",
+        }
+    }
+}
+
+struct Rejected {
+    reason: Reject,
+    name: Option<String>,
+    error: anyhow::Error,
+}
+
+struct Tunnel {
+    upstream: TcpStream,
+    /// Bytes already read from the client and from the proxy.
+    head: Vec<u8>,
+    early: Vec<u8>,
+    name: String,
+    target: SocketAddr,
 }
 
 impl Forwarder {
@@ -54,9 +91,16 @@ impl Forwarder {
                 handshake_timeout: Duration::from_millis(cfg.handshake_timeout_ms),
                 tls_port: 443,
                 http_port: 80,
+                stats: None,
             },
             health_interval: Duration::from_secs(cfg.health_interval_secs.max(1)),
         })
+    }
+
+    /// Logs every connection in `stats`.
+    pub fn with_stats(mut self, stats: Arc<Stats>) -> Self {
+        self.shared.stats = Some(stats);
+        self
     }
 
     pub fn https_addr(&self) -> SocketAddr {
@@ -86,13 +130,14 @@ impl Forwarder {
 async fn accept(listener: TcpListener, protocol: Protocol, shared: Arc<Shared>) {
     loop {
         match listener.accept().await {
-            Ok((client, _)) => {
+            Ok((client, peer)) => {
                 let shared = shared.clone();
                 tokio::spawn(async move {
                     let Ok(_permit) = shared.permits.try_acquire() else {
+                        shared.rejected(peer.ip(), protocol, None, Reject::Busy);
                         return;
                     };
-                    if let Err(e) = forward(client, protocol, &shared).await {
+                    if let Err(e) = forward(client, peer.ip(), protocol, &shared).await {
                         debug!(?protocol, error = %e, "connection not forwarded");
                     }
                 });
@@ -102,15 +147,41 @@ async fn accept(listener: TcpListener, protocol: Protocol, shared: Arc<Shared>) 
     }
 }
 
-async fn forward(mut client: TcpStream, protocol: Protocol, shared: &Shared) -> Result<()> {
-    let (mut upstream, head, early) = match open_tunnel(&mut client, protocol, shared).await {
+impl Shared {
+    fn rejected(&self, client: IpAddr, protocol: Protocol, name: Option<String>, reason: Reject) {
+        METRICS.forward_rejected();
+        if let Some(stats) = &self.stats {
+            stats.connection_rejected(client, protocol, name, reason.name());
+        }
+    }
+}
+
+async fn forward(
+    mut client: TcpStream,
+    peer: IpAddr,
+    protocol: Protocol,
+    shared: &Shared,
+) -> Result<()> {
+    let Tunnel {
+        mut upstream,
+        head,
+        early,
+        name,
+        target,
+    } = match open_tunnel(&mut client, protocol, shared).await {
         Ok(tunnel) => tunnel,
-        Err(e) => {
-            METRICS.forward_rejected();
-            return Err(e);
+        Err(rejected) => {
+            shared.rejected(peer, protocol, rejected.name, rejected.reason);
+            return Err(rejected.error);
         }
     };
     METRICS.forward_started(protocol);
+    let logged = shared.stats.as_ref().map(|stats| {
+        (
+            stats,
+            stats.connection_opened(peer, protocol, &name, target),
+        )
+    });
     let copied = async {
         upstream.write_all(&head).await?;
         client.write_all(&early).await?;
@@ -118,31 +189,57 @@ async fn forward(mut client: TcpStream, protocol: Protocol, shared: &Shared) -> 
     }
     .await;
     let (to_server, to_client) = copied.as_ref().map_or((0, 0), |&counts| counts);
-    METRICS.forward_ended(
+    let (to_server, to_client) = (
         to_server + head.len() as u64,
         to_client + early.len() as u64,
     );
+    METRICS.forward_ended(to_server, to_client);
+    if let Some((stats, id)) = logged {
+        stats.connection_closed(id, to_server, to_client);
+    }
     copied?;
     Ok(())
 }
 
-/// Reads the destination and opens the tunnel; returns it with the bytes read from each side.
+/// Reads the destination and opens the tunnel.
 async fn open_tunnel(
     client: &mut TcpStream,
     protocol: Protocol,
     shared: &Shared,
-) -> Result<(TcpStream, Vec<u8>, Vec<u8>)> {
-    client.set_nodelay(true)?;
-    let (name, head) = tokio::time::timeout(shared.handshake_timeout, sniff(client, protocol))
+) -> Result<Tunnel, Rejected> {
+    let rejected = |reason, name: Option<&str>, error| Rejected {
+        reason,
+        name: name.map(str::to_owned),
+        error,
+    };
+    let sniffed = async {
+        client.set_nodelay(true)?;
+        match tokio::time::timeout(shared.handshake_timeout, sniff(client, protocol)).await {
+            Ok(sniffed) => sniffed,
+            Err(_) => bail!("client too slow"),
+        }
+    };
+    let (name, head) = sniffed
         .await
-        .context("client too slow")??;
-    let ips = shared.routes.get(&name).context("domain is not rerouted")?;
+        .map_err(|e| rejected(Reject::Handshake, None, e))?;
+    let Some(ips) = shared.routes.get(&name) else {
+        let e = anyhow!("domain is not rerouted");
+        return Err(rejected(Reject::NotRerouted, Some(&name), e));
+    };
     let port = match protocol {
         Protocol::Tls => shared.tls_port,
         Protocol::Http => shared.http_port,
     };
-    let (upstream, early) = connect_any(&shared.proxy, &ips, port).await?;
-    Ok((upstream, head, early))
+    let (upstream, early, target) = connect_any(&shared.proxy, &ips, port)
+        .await
+        .map_err(|e| rejected(Reject::Proxy, Some(&name), e))?;
+    Ok(Tunnel {
+        upstream,
+        head,
+        early,
+        name,
+        target,
+    })
 }
 
 /// Reads until the destination name is known; returns it with every byte read so far.
@@ -164,11 +261,16 @@ async fn sniff(client: &mut TcpStream, protocol: Protocol) -> Result<(String, Ve
     }
 }
 
-async fn connect_any(proxy: &Proxy, ips: &[Ipv4Addr], port: u16) -> Result<(TcpStream, Vec<u8>)> {
+async fn connect_any(
+    proxy: &Proxy,
+    ips: &[Ipv4Addr],
+    port: u16,
+) -> Result<(TcpStream, Vec<u8>, SocketAddr)> {
     let mut last = None;
     for &ip in ips {
-        match proxy.connect(SocketAddr::from((ip, port))).await {
-            Ok(tunnel) => return Ok(tunnel),
+        let target = SocketAddr::from((ip, port));
+        match proxy.connect(target).await {
+            Ok((stream, early)) => return Ok((stream, early, target)),
             Err(e) => last = Some(e),
         }
     }
@@ -208,6 +310,7 @@ mod tests {
         SocketAddr,
         Arc<RouteTable>,
         Arc<std::sync::atomic::AtomicUsize>,
+        Arc<Stats>,
     ) {
         let (proxy_addr, tunnels) = fake_proxy(None).await;
         let proxy = Arc::new(Proxy::new(
@@ -223,12 +326,16 @@ mod tests {
             handshake_timeout_ms: 500,
             ..Default::default()
         };
-        let mut f = Forwarder::bind(&cfg, routes.clone(), proxy).await.unwrap();
+        let stats = Arc::new(Stats::new(Vec::new(), 0, 10));
+        let mut f = Forwarder::bind(&cfg, routes.clone(), proxy)
+            .await
+            .unwrap()
+            .with_stats(stats.clone());
         f.shared.tls_port = backend_port;
         f.shared.http_port = backend_port;
         let addrs = (f.https_addr(), f.http_addr());
         tokio::spawn(f.serve());
-        (addrs.0, addrs.1, routes, tunnels)
+        (addrs.0, addrs.1, routes, tunnels, stats)
     }
 
     async fn roundtrip(addr: SocketAddr, payload: &[u8]) -> Vec<u8> {
@@ -247,7 +354,7 @@ mod tests {
     async fn forwards_tls_to_the_routed_ip() {
         let hello = client_hello("www.example.test");
         let backend = backend(hello.len()).await;
-        let (https, _, routes, tunnels) = forwarder(backend.port()).await;
+        let (https, _, routes, tunnels, stats) = forwarder(backend.port()).await;
         routes.insert(
             "www.example.test",
             &[Ipv4Addr::new(127, 0, 0, 3), Ipv4Addr::LOCALHOST],
@@ -260,13 +367,24 @@ mod tests {
             1,
             "127.0.0.3 failed, 127.0.0.1 worked"
         );
+        // The tunnel is logged once both sides have closed.
+        for _ in 0..50 {
+            if !stats.connections().recent.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let logged = &stats.connections().recent[0];
+        assert_eq!(logged.name.as_deref(), Some("www.example.test"));
+        assert_eq!(logged.target.unwrap().ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(logged.state, "closed");
     }
 
     #[tokio::test]
     async fn forwards_http_by_host_header() {
         let req = b"GET / HTTP/1.1\r\nHost: www.example.test\r\n\r\n";
         let backend = backend(req.len()).await;
-        let (_, http, routes, _) = forwarder(backend.port()).await;
+        let (_, http, routes, ..) = forwarder(backend.port()).await;
         routes.insert("www.example.test", &[Ipv4Addr::LOCALHOST]);
 
         let out = roundtrip(http, req).await;
@@ -277,11 +395,24 @@ mod tests {
     async fn refuses_domains_that_are_not_rerouted() {
         let hello = client_hello("other.example.test");
         let backend = backend(hello.len()).await;
-        let (https, _, routes, tunnels) = forwarder(backend.port()).await;
+        let (https, _, routes, tunnels, stats) = forwarder(backend.port()).await;
         routes.insert("www.example.test", &[Ipv4Addr::LOCALHOST]);
 
         assert!(roundtrip(https, &hello).await.is_empty());
         assert!(roundtrip(https, b"not tls at all").await.is_empty());
         assert_eq!(tunnels.load(Ordering::SeqCst), 0);
+        let reasons: Vec<_> = stats
+            .connections()
+            .recent
+            .iter()
+            .map(|c| (c.name.clone(), c.reason))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (None, Some("handshake")),
+                (Some("other.example.test".into()), Some("not_rerouted"))
+            ]
+        );
     }
 }

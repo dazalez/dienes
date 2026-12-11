@@ -34,6 +34,10 @@ impl Domains {
         self.names.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
     /// `name` must be lowercase, without the trailing dot.
     pub fn matches(&self, name: &str) -> bool {
         if self.names.is_empty() {

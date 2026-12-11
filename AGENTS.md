@@ -31,7 +31,12 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/server.rs` | UDP/TCP front end |
 | `src/config.rs` | TOML configuration |
 | `src/metrics.rs` | Process-wide counters and their Prometheus rendering |
-| `src/admin.rs` | `/metrics`, `/healthz` and `/readyz` HTTP endpoints |
+| `src/admin.rs` | HTTP listener: `/metrics`, `/healthz`, `/readyz` and, when enabled, the web UI |
+| `src/events.rs` | Fixed-size query events, queued without waiting for the admin UI |
+| `src/stats.rs` | Time series, query log, top lists and connection log of the admin UI (background only) |
+| `src/web.rs` | Admin UI login, JSON API and the embedded single-page app |
+| `build.rs` | Embeds `web/dist` in the binary |
+| `web/` | Admin UI: Vue, Vite, naive-ui, ECharts; texts in `web/src/i18n/` (English and Spanish, same keys) |
 | `tests/e2e.rs` | End-to-end tests against the real server |
 | `config.example.toml` | Every option with its default value |
 | `Dockerfile`, `deploy/` | Container image and deployment examples (Docker Compose, Kubernetes) |
@@ -44,6 +49,7 @@ cargo test                                  # offline tests
 cargo test -- --ignored                     # end-to-end tests against real resolvers (needs Internet access)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cd web && npm ci && npm run build           # admin UI, embedded by the next cargo build
 ```
 
 Building needs stable Rust (see `rust-version` in `Cargo.toml`) and a C compiler.

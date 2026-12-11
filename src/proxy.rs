@@ -58,6 +58,15 @@ impl Proxy {
         ))
     }
 
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    /// Whether a health check has finished yet.
+    pub fn checked(&self) -> bool {
+        self.checked.load(Ordering::Relaxed)
+    }
+
     pub fn is_healthy(&self) -> bool {
         self.healthy.load(Ordering::Relaxed)
     }

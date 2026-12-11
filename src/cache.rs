@@ -1,6 +1,7 @@
 //! Response cache: stores the ready-to-send message and the positions of its TTLs, so a hit
 //! only copies bytes and rewrites the ID, the question and the TTLs.
 
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,15 @@ use crate::policy::Applied;
 use crate::wire::{self, Query, RCODE_NOERROR, RCODE_NXDOMAIN, Section, TYPE_OPT, TYPE_SOA};
 
 pub type Key = Box<[u8]>;
+
+/// Where the answer behind an entry came from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    /// Index of the upstream that won the race; `None` when the kept upstream answer was reused.
+    pub upstream: Option<u8>,
+    /// Time spent getting the upstream answer.
+    pub upstream_time: Duration,
+}
 
 #[derive(Debug)]
 pub struct Entry {
@@ -25,6 +35,9 @@ pub struct Entry {
     applied: Applied,
     /// Domain-feed epoch the policy decided this answer under, if it applies to its type.
     epoch: Option<u64>,
+    origin: Origin,
+    /// A records of the answer, as served.
+    addresses: Box<[Ipv4Addr]>,
 }
 
 impl Entry {
@@ -48,6 +61,7 @@ impl Entry {
             .filter(|r| r.rtype != TYPE_OPT)
             .map(|r| (r.ttl_offset, r.ttl.min(cap)))
             .collect();
+        let addresses = wire::a_addresses(&msg, &info).into_boxed_slice();
         Some(Self {
             wire: msg.into_boxed_slice(),
             question_end: info.question_end,
@@ -56,7 +70,21 @@ impl Entry {
             ttl: Duration::from_secs(ttl.into()),
             applied,
             epoch: None,
+            origin: Origin::default(),
+            addresses,
         })
+    }
+
+    pub fn with_origin(self, origin: Origin) -> Self {
+        Self { origin, ..self }
+    }
+
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    pub fn addresses(&self) -> &[Ipv4Addr] {
+        &self.addresses
     }
 
     pub fn with_epoch(self, epoch: u64) -> Self {
@@ -338,13 +366,14 @@ mod tests {
         let t0 = Instant::now();
         let raw = a_response("example.com", &[[1, 2, 3, 4]], 300);
         let applied = Applied {
-            replaced: false,
             ttl_cap: Some(60),
+            ..Applied::default()
         };
         let key = key_of("example.com");
         let e = Entry::build(&key, &raw, &CacheConfig::default(), t0, applied).unwrap();
         assert_eq!(e.ttl, Duration::from_secs(60));
         assert_eq!(e.applied(), applied);
+        assert_eq!(e.addresses(), [std::net::Ipv4Addr::new(1, 2, 3, 4)]);
         let req = query(1, "example.com", 1, None);
         let out = e.render(&parse_query(&req).unwrap(), t0, None);
         assert_eq!(parse_response(&out).unwrap().records[0].ttl, 60);

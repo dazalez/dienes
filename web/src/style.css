@@ -1,0 +1,76 @@
+body {
+  margin: 0;
+  line-height: 1.5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  line-height: 1.2;
+  margin: 0;
+}
+
+.layout-container {
+  margin: 0 auto;
+  max-width: 1400px;
+}
+
+.main {
+  /* 100 - (navbar + padding + navbar border + footer): the content box is as wide as the navbar's. */
+  min-height: calc(100dvh - (64px + 32px + 32px + 1px + 64px));
+  padding: 32px;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.page-header p {
+  margin: 0.25rem 0 0;
+  opacity: 0.7;
+}
+
+.table-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+/* naive-ui injects its own styles after these: a more specific selector keeps the width. */
+.search-input.n-input {
+  width: 15rem;
+}
+
+.mono,
+code,
+.n-data-table .mono {
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 0.85em;
+}
+
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  opacity: 0.65;
+}
+
+.chart {
+  height: 260px;
+}

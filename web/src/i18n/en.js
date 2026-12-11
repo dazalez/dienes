@@ -1,0 +1,268 @@
+export default {
+  nav: {
+    overview: "Overview",
+    queries: "Queries",
+    routing: "Rerouting",
+    detector: "Detector",
+    theme: "Theme",
+    themes: { light: "Light", dark: "Dark", auto: "System" },
+    language: "Language",
+    logout: "Log out {user}"
+  },
+  login: {
+    username: "Username",
+    password: "Password",
+    submit: "Log in",
+    wrong: "Wrong username or password."
+  },
+  common: {
+    refresh: "Refresh",
+    nothing: "Nothing yet",
+    ago: "{time} ago",
+    live: "Live",
+    paused: "Paused",
+    rerouting_off: "Rerouting is off"
+  },
+  overview: {
+    title: "Overview",
+    subtitle: "How dienes answered and what it rerouted. Updated every {secs} s.",
+    ranges: { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days" },
+    load_error: "Cannot load the statistics",
+    status: {
+      proxy: "Proxy",
+      feed: "IP block feed",
+      query_log: "Query log",
+      uptime: "Uptime",
+      upstreams: "Upstreams",
+      rerouting_off: "Rerouting off",
+      checking: "Checking",
+      healthy: "Healthy",
+      unhealthy: "Unhealthy: rerouting paused",
+      block_active: "Block active",
+      no_block: "No block",
+      unavailable: "Unavailable",
+      not_configured: "Not configured",
+      on: "On",
+      off: "Off"
+    },
+    kpi: {
+      queries: "Queries",
+      queries_caption: "{n} per minute",
+      queries_help: "DNS queries answered in the selected period.",
+      cache: "Cache hits",
+      cache_caption: "{n} answered from cache",
+      cache_help: "Share of queries answered from dienes' cache, the fastest path.",
+      latency: "Mean latency",
+      latency_caption: "p95 {value}",
+      latency_help:
+        "Time from receiving a query to sending its answer, inside dienes. p95 is estimated from histogram buckets.",
+      changed: "Answers changed",
+      changed_caption: "{rerouted} rerouted · {substituted} substituted · {filtered} filtered",
+      changed_help:
+        "Answers the policy rewrote because addresses were blocked: rerouted to the proxy, substituted or filtered.",
+      tunnels: "Tunnels",
+      tunnels_caption: "{rejected} rejected · {open} open now",
+      tunnels_help: "Connections to rerouted domains carried through the proxy by the forwarder.",
+      traffic: "Proxied traffic",
+      traffic_help: "Bytes carried by tunnels that finished in the period.",
+      probes: "Probes",
+      probes_caption: "{blocked} blocked · {reachable} reachable · {down} down",
+      probes_help: "TCP connection tests to candidate addresses, by verdict.",
+      failures: "Upstream failures",
+      failures_caption: "{stale} served stale · {failed} failed",
+      failures_help: "Queries no DoH upstream could answer."
+    },
+    charts: {
+      paths: "Queries by path",
+      decisions: "Answers changed by the policy",
+      latency: "Latency",
+      mean: "Mean",
+      traffic: "Proxied traffic",
+      other: "Other"
+    },
+    tops_off_title: "Top lists are off",
+    tops_off:
+      "Lists of the most queried domains and clients need the query log, which is off by default because DNS queries are private. Enable it with <code>query_log = true</code> in the <code>[admin]</code> section.",
+    tops_window: "Top lists cover the last {time} (at most 24 h).",
+    top_domains: "Top domains",
+    top_changed: "Top changed domains",
+    top_clients: "Top clients",
+    record_types: "Record types"
+  },
+  queries: {
+    title: "Queries",
+    subtitle: "Every answered query, newest first. Expand a row to see the path it took through dienes.",
+    off_title: "The query log is off",
+    off: "dienes does not keep DNS queries unless asked to, because they are private. Enable it with <code>query_log = true</code> in the <code>[admin]</code> section; the last <code>query_log_size</code> queries are kept in memory.",
+    load_error: "Cannot load the queries",
+    search: "Domain or client",
+    decision: "Decision",
+    path: "Path",
+    type: "Type",
+    count: "{n} queries",
+    columns: {
+      time: "Time",
+      client: "Client",
+      name: "Name",
+      type: "Type",
+      path: "Path",
+      decision: "Decision",
+      answer: "Answer",
+      elapsed: "Time taken"
+    },
+    no_records: "no records"
+  },
+  flow: {
+    received: "Received over {transport} from {client}.",
+    unparsed: "(unparsed query)",
+    local_title: "Answered by dienes itself",
+    local: "Malformed query, unsupported opcode or the Firefox DoH canary: nothing to resolve.",
+    cache_title: "Cache hit",
+    cache:
+      "The answer was in dienes' cache: served at once, with its remaining TTL. The policy decision below was taken when it was cached.",
+    miss_title: "Cache miss",
+    miss: "Not cached, or expired.",
+    upstream_title: "Resolved by {upstream}",
+    upstream: "Over DoH, racing every upstream; this one answered first.",
+    kept_title: "Upstream answer reused",
+    kept: "The upstream answer is kept for its real TTL, so the policy was applied to it again without asking an upstream.",
+    stale_title: "Upstreams failed",
+    stale: "No upstream answered in time: the last known answer was served with a short TTL (serve-stale, RFC 8767).",
+    failed_title: "Upstreams failed",
+    failed: "No upstream answered and there was no previous answer: SERVFAIL.",
+    policy_title: "Policy: {decision}",
+    cause: "Decided from {cause}.",
+    configured: "The name (or a CNAME target) is in the configured domains, so its addresses are always checked.",
+    ttl_cap: "TTL capped at {ttl} s so the decision is revisited soon.",
+    answered_title: "Answered {rcode}",
+    served: "Served: {answer}.",
+    no_a: "no A records",
+    rerouted:
+      " Connections to this name now reach dienes' forwarder, which tunnels them through the proxy (see Rerouting).",
+    in_dienes: "{time} in dienes"
+  },
+  routing: {
+    title: "Rerouting",
+    subtitle: "Domains answered with dienes' address, and the connections its forwarder tunnelled through the proxy.",
+    load_error: "Cannot load the routes",
+    off: "Set <code>redirect_ip</code> in <code>[reroute]</code> and <code>proxy</code> in <code>[forwarder]</code> to reroute blocked domains.",
+    routes: "Route table",
+    domain: "Domain",
+    routes_help:
+      "The forwarder only accepts these names, and connects to their real addresses through the proxy. A route lasts a while after its last rerouted answer, since clients keep answers cached.",
+    open: "Open tunnels",
+    recent: "Recent connections",
+    columns: {
+      domain: "Domain",
+      addresses: "Real addresses",
+      expires: "Expires in",
+      started: "Started",
+      client: "Client",
+      protocol: "Protocol",
+      target: "Target",
+      open_for: "Open for",
+      result: "Result",
+      traffic: "Traffic"
+    },
+    closed_after: "Closed after {time}"
+  },
+  detector: {
+    title: "Detector",
+    subtitle: "What dienes knows about blocked addresses: block feeds, the proxy and the cached probe verdicts.",
+    load_error: "Cannot load the detector state",
+    off: "Nothing is probed while <code>redirect_ip</code> is unset in <code>[reroute]</code>.",
+    proxy: "Proxy",
+    proxy_help: "Health of the CONNECT proxy, checked periodically. While it fails, nothing is rerouted.",
+    checking: "Checking",
+    healthy: "Healthy",
+    unhealthy: "Unhealthy",
+    cached: "cached verdicts",
+    blocked: "Blocked addresses",
+    blocked_help: "Addresses unreachable from the ISP connection but reachable through the proxy.",
+    reachable: "Reachable addresses",
+    reachable_help: "Candidate addresses that answered a direct TCP connection.",
+    down: "Down addresses",
+    down_help:
+      "Unreachable directly and through the proxy: the server itself is down, so rerouting would not help.",
+    feeds: "Block feeds",
+    no_feeds: "No feed configured",
+    verdicts: "Probe verdicts",
+    all: "All",
+    address: "Address",
+    columns: {
+      list: "List",
+      type: "Type",
+      state: "State",
+      entries: "Entries",
+      fetched: "Fetched",
+      error: "Last error",
+      address: "Address",
+      verdict: "Verdict",
+      probed: "Probed",
+      expires: "Expires in"
+    },
+    ips: "IPs",
+    domains: "Domains",
+    up_to_date: "Up to date",
+    never: "Never fetched",
+    out_of_date: "Out of date",
+    verdict: { blocked: "Blocked", reachable: "Reachable", down: "Down" }
+  },
+  paths: {
+    cache: { label: "Cache", help: "Answered from dienes' cache, without waiting for anything." },
+    resolved: {
+      label: "Resolved",
+      help: "Not cached (or expired): resolved now, through a DoH upstream or from the kept upstream answer."
+    },
+    stale: {
+      label: "Stale",
+      help: "The upstreams failed: the last known answer was served with a short TTL (RFC 8767)."
+    },
+    failed: { label: "Failed", help: "Nothing could be resolved: SERVFAIL." },
+    local: {
+      label: "Local",
+      help: "Answered by dienes itself: malformed queries, unsupported opcodes or the Firefox DoH canary."
+    }
+  },
+  decisions: {
+    untouched: {
+      label: "Untouched",
+      help: "No candidate address (or a record type the policy ignores): served as the upstream sent it."
+    },
+    kept: {
+      label: "Kept",
+      help: "Its addresses could be blocked, but every one was reachable (or down anyway): served as is, with a short TTL."
+    },
+    filtered: { label: "Filtered", help: "Some addresses were blocked and removed; the reachable ones were served." },
+    substituted: {
+      label: "Substituted",
+      help: "Every address was blocked: a reachable substitute of their range was served instead, without the proxy."
+    },
+    rerouted: {
+      label: "Rerouted",
+      help: "Every address was blocked, or the name is listed by a domain feed: the answer points at dienes, whose forwarder tunnels the traffic through the proxy."
+    },
+    proxy_down: {
+      label: "Proxy down",
+      help: "It would have been rerouted, but the proxy is unhealthy: the real (blocked) addresses were served."
+    },
+    suppressed: {
+      label: "Suppressed",
+      help: "AAAA/HTTPS/SVCB answer emptied because the A answer of the name was replaced."
+    }
+  },
+  causes: {
+    cached: "a cached probe verdict",
+    probed: "a probe the query waited for",
+    deferred: "no block active: real addresses served at once while a background probe runs",
+    over_budget: "a probe that outlasted the budget, so the address counted as blocked",
+    ip_feed: "a block feed listing the address",
+    domain_feed: "a domain feed listing the name"
+  },
+  reject: {
+    busy: "Too many connections",
+    handshake: "No TLS SNI or HTTP Host in time",
+    not_rerouted: "Domain is not rerouted",
+    proxy: "The proxy could not reach the destination"
+  }
+}

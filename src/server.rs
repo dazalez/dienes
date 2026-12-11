@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -125,7 +125,7 @@ async fn udp_worker(sock: Arc<UdpSocket>, resolver: Arc<Resolver>) {
             }
         };
         let msg = &buf[..len];
-        match resolver.try_fast(msg, Transport::Udp) {
+        match resolver.try_fast(msg, Transport::Udp, peer.ip()) {
             Fast::Done(resp) => {
                 let _ = sock.send_to(&resp, peer).await;
             }
@@ -133,7 +133,7 @@ async fn udp_worker(sock: Arc<UdpSocket>, resolver: Arc<Resolver>) {
             Fast::Slow => {
                 let (sock, resolver, msg) = (sock.clone(), resolver.clone(), msg.to_vec());
                 tokio::spawn(async move {
-                    if let Some(resp) = resolver.handle(&msg, Transport::Udp).await {
+                    if let Some(resp) = resolver.handle(&msg, Transport::Udp, peer.ip()).await {
                         let _ = sock.send_to(&resp, peer).await;
                     }
                 });
@@ -145,8 +145,8 @@ async fn udp_worker(sock: Arc<UdpSocket>, resolver: Arc<Resolver>) {
 async fn tcp_acceptor(listener: TcpListener, resolver: Arc<Resolver>, idle: Duration) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
-                tokio::spawn(tcp_connection(stream, resolver.clone(), idle));
+            Ok((stream, peer)) => {
+                tokio::spawn(tcp_connection(stream, peer.ip(), resolver.clone(), idle));
             }
             Err(e) => debug!(error = %e, "TCP accept error"),
         }
@@ -154,7 +154,12 @@ async fn tcp_acceptor(listener: TcpListener, resolver: Arc<Resolver>, idle: Dura
 }
 
 /// Length-prefixed messages (RFC 1035 §4.2.2).
-async fn tcp_connection(mut stream: TcpStream, resolver: Arc<Resolver>, idle: Duration) {
+async fn tcp_connection(
+    mut stream: TcpStream,
+    client: IpAddr,
+    resolver: Arc<Resolver>,
+    idle: Duration,
+) {
     let _ = stream.set_nodelay(true);
     loop {
         let mut len = [0u8; 2];
@@ -171,7 +176,7 @@ async fn tcp_connection(mut stream: TcpStream, resolver: Arc<Resolver>, idle: Du
         ) {
             return;
         }
-        let Some(resp) = resolver.handle(&msg, Transport::Tcp).await else {
+        let Some(resp) = resolver.handle(&msg, Transport::Tcp, client).await else {
             return;
         };
         let Ok(resp_len) = u16::try_from(resp.len()) else {

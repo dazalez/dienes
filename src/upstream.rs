@@ -90,31 +90,40 @@ impl Upstream {
         set.join_all().await;
     }
 
-    pub async fn query(&self, query: Vec<u8>) -> Result<Vec<u8>> {
+    /// Host names of the servers, in the order `query` numbers them.
+    pub fn names(&self) -> Vec<String> {
+        self.servers.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// Returns the response and the index of the server that gave it.
+    pub async fn query(&self, query: Vec<u8>) -> Result<(Vec<u8>, u8)> {
         let mut set = JoinSet::new();
-        for s in &self.servers {
+        for (index, s) in self.servers.iter().enumerate() {
             let (name, url, client, q) = (
                 s.name.clone(),
                 s.url.clone(),
                 s.client.clone(),
                 query.clone(),
             );
-            set.spawn(async move { (name, send(&client, url, q).await) });
+            let index = u8::try_from(index).unwrap_or(u8::MAX);
+            set.spawn(async move { (name, index, send(&client, url, q).await) });
         }
 
         let race = async {
             let mut fallback = None;
             let mut last_error = None;
             while let Some(joined) = set.join_next().await {
-                let Ok((name, result)) = joined else { continue };
+                let Ok((name, index, result)) = joined else {
+                    continue;
+                };
                 match result {
                     Ok(resp) => {
                         let rcode = wire::rcode(&resp);
                         if rcode != RCODE_SERVFAIL && rcode != RCODE_REFUSED {
                             debug!(upstream = %name, "upstream response");
-                            return Ok(resp);
+                            return Ok((resp, index));
                         }
-                        fallback.get_or_insert(resp);
+                        fallback.get_or_insert((resp, index));
                     }
                     Err(e) => {
                         debug!(upstream = %name, error = %e, "upstream failure");

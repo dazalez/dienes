@@ -25,7 +25,7 @@ services:
       - "192.0.2.53:53:53/tcp"
       - "192.0.2.53:80:80/tcp"
       - "192.0.2.53:443:443/tcp"
-      - "9153:9153/tcp" # /metrics, /healthz, /readyz
+      - "9153:9153/tcp" # /metrics, /healthz, /readyz and, with [admin] enabled, the web UI
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     volumes:
@@ -33,4 +33,7 @@ services:
     # environment:
     #   DIENES_PROXY_USERNAME: user
     #   DIENES_PROXY_PASSWORD: password
+    #   # Login of the web UI, with [admin] enabled = true in config.toml.
+    #   DIENES_ADMIN_USERNAME: admin
+    #   DIENES_ADMIN_PASSWORD: change-me-please
     restart: unless-stopped

@@ -4,8 +4,8 @@ A DNS server for your network that detects IPs **blocked by your ISP** and route
 (a VPN, a VPS…), without touching your router or configuring each device.
 
 > **Status:** early but functional. Resolution, block detection (probes, configured domains and optional public
-> feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics and packaging are in
-> place. See the [roadmap](#roadmap).
+> feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics, a web administration UI and packaging are
+> in place. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -86,6 +86,24 @@ With `[metrics]` enabled (the default), port 9153 serves:
 | `/healthz` | `200` while the process is alive |
 | `/readyz` | `200` once DNS is being served; it does not depend on the proxy |
 
+### Web administration
+
+With `[admin] enabled = true`, the same port also serves a web UI in English and Spanish (log in with the
+`DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD` environment variables):
+
+- **Overview:** queries, cache hits, latency (mean and p95), answers the policy changed, tunnels and proxied traffic,
+  over the last hour, 24 hours, 7 or 30 days; proxy and block feed status.
+- **Queries:** every answered query with the path it took through dienes: cache or upstream (and which one), what
+  the policy did (kept, filtered, substituted, rerouted…) and why (a feed, a probe, a cached verdict…).
+- **Rerouting:** the route table, open tunnels and recent forwarded or rejected connections.
+- **Detector:** block feeds, proxy health and cached probe verdicts.
+
+The query log and the top lists need `[admin] query_log = true`: DNS queries are private, so they are not kept by
+default. Everything lives in memory, and nothing is added to the time a query waits: time series come from
+snapshots of the counters, and query events are queued without waiting (measured: +0.2 µs per cache hit with the
+query log on). The login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or
+behind an HTTPS reverse proxy.
+
 ## Configuration
 
 A TOML file; every field is optional. [`config.example.toml`](config.example.toml) lists every option with its
@@ -99,13 +117,15 @@ default value:
 | `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default, each with an optional substitute address), domains whose IPs are always candidates, probing, TTLs, and block feeds (`[[reroute.feeds]]`: URL and `type`, `ips` or `domains`) |
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
 | `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
+| `[admin]` | Web administration UI (served on the `[metrics]` address), query log and its size, login lifetime |
 
 Since 0.2.0 the block feeds live in `[[reroute.feeds]]` with a declared `type`, and the old `[feed]` section is
 rejected: move each URL of `[feed] urls` to its own `[[reroute.feeds]]` with `type = "ips"`, and `refresh_secs`,
 `timeout_ms` and `max_age_secs` to `[reroute]` as `feed_refresh_secs`, `feed_timeout_ms` and `feed_max_age_secs`.
 
 To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `forwarder.proxy`. Proxy credentials,
-if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables.
+if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables, and the
+web UI login from `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`.
 
 ## Using it with AdGuard Home / Pi-hole
 
@@ -132,6 +152,8 @@ Each step is delivered working and tested before the next one starts.
 6. [x] **Domains and substitutes:** configured domains whose IPs are always probed, whatever their range; feeds of
    blocked domains, always rerouted; and an optional substitute address per candidate range, answered instead of
    rerouting through the proxy.
+7. [x] **Web administration:** a login-protected web UI served by dienes, with time series, an opt-in query log that
+   explains how each answer was decided, the route table, forwarded connections and the detector's state.
 
 Smaller pending items:
 
@@ -145,6 +167,14 @@ cargo test                       # offline tests
 cargo test -- --ignored          # end-to-end tests against real resolvers (needs Internet access)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+```
+
+The web UI lives in `web/` (Vue, Vite, naive-ui, ECharts) and is embedded in the binary at build time when
+`web/dist` exists; without it, dienes still builds and the UI explains how to build it:
+
+```sh
+cd web && npm ci && npm run build   # then build dienes again
+npm run dev                         # development server, with /api proxied to a running dienes on 127.0.0.1:9153
 ```
 
 ## License

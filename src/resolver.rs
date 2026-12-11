@@ -1,14 +1,16 @@
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::warn;
 
-use crate::cache::{DnsCache, Entry, Key, Lookup};
+use crate::cache::{DnsCache, Entry, Key, Lookup, Origin};
 use crate::config::CacheConfig;
+use crate::events::{QueryEvent, Recorder};
 use crate::metrics::{DnsPath, METRICS};
-use crate::policy::{self, Applied, Policy};
+use crate::policy::{self, Applied, Decision, Policy};
 use crate::singleflight::SingleFlight;
 use crate::upstream::Upstream;
 use crate::wire::{self, MAX_KEY_LEN, ParseError, Query};
@@ -37,6 +39,7 @@ pub struct Resolver {
     stale_ttl: u32,
     stale_refresh_timeout: Duration,
     cache_cfg: CacheConfig,
+    recorder: Option<Recorder>,
 }
 
 impl Resolver {
@@ -50,6 +53,15 @@ impl Resolver {
             stale_ttl: cfg.stale_ttl,
             stale_refresh_timeout: Duration::from_millis(cfg.stale_refresh_timeout_ms),
             cache_cfg: cfg.clone(),
+            recorder: None,
+        }
+    }
+
+    /// Sends an event for every answered query to `recorder`.
+    pub fn with_recorder(self, recorder: Recorder) -> Self {
+        Self {
+            recorder: Some(recorder),
+            ..self
         }
     }
 
@@ -61,23 +73,26 @@ impl Resolver {
         self.policy.as_ref()
     }
 
-    pub fn try_fast(self: &Arc<Self>, msg: &[u8], transport: Transport) -> Fast {
+    pub fn try_fast(self: &Arc<Self>, msg: &[u8], transport: Transport, client: IpAddr) -> Fast {
         let start = Instant::now();
-        let answered = |path, resp| {
-            METRICS.dns_answered(transport, path, start.elapsed());
-            Fast::Done(resp)
+        let asker = Asker {
+            transport,
+            client,
+            start,
         };
         let q = match wire::parse_query(msg) {
             Ok(q) => q,
             Err(e) => {
-                return error_for(msg, e).map_or(Fast::Drop, |resp| answered(DnsPath::Local, resp));
+                return error_for(msg, e).map_or(Fast::Drop, |resp| {
+                    Fast::Done(self.answered(&asker, DnsPath::Local, resp, &[], None))
+                });
             }
         };
         let mut buf = [0u8; MAX_KEY_LEN];
         let key = q.key(&mut buf);
         if wire::is_canary(key) {
             let resp = wire::error_response(msg, Some(q.question()), wire::RCODE_NXDOMAIN);
-            return answered(DnsPath::Local, resp);
+            return Fast::Done(self.answered(&asker, DnsPath::Local, resp, key, None));
         }
         match self.lookup(key, start) {
             Lookup::Fresh { entry, prefetch } => {
@@ -85,47 +100,80 @@ impl Resolver {
                     self.spawn_refresh(key);
                 }
                 let resp = finish(entry.render(&q, start, None), &q, transport);
-                answered(DnsPath::Cache, resp)
+                Fast::Done(self.answered(&asker, DnsPath::Cache, resp, key, Some(&entry)))
             }
             Lookup::Stale(_) | Lookup::Miss => Fast::Slow,
         }
     }
 
+    fn answered(
+        &self,
+        asker: &Asker,
+        path: DnsPath,
+        resp: Vec<u8>,
+        key: &[u8],
+        entry: Option<&Entry>,
+    ) -> Vec<u8> {
+        let elapsed = asker.start.elapsed();
+        let decision = entry.map_or(Decision::Untouched, |e| e.applied().decision);
+        METRICS.dns_answered(asker.transport, path, decision, elapsed);
+        if let Some(recorder) = &self.recorder {
+            recorder.record(QueryEvent::new(
+                asker.client,
+                asker.transport,
+                path,
+                key,
+                wire::rcode(&resp),
+                entry,
+                elapsed,
+            ));
+        }
+        resp
+    }
+
     /// `None`: drop the message without replying.
-    pub async fn handle(self: &Arc<Self>, msg: &[u8], transport: Transport) -> Option<Vec<u8>> {
-        match self.try_fast(msg, transport) {
+    pub async fn handle(
+        self: &Arc<Self>,
+        msg: &[u8],
+        transport: Transport,
+        client: IpAddr,
+    ) -> Option<Vec<u8>> {
+        match self.try_fast(msg, transport, client) {
             Fast::Done(resp) => return Some(resp),
             Fast::Drop => return None,
             Fast::Slow => {}
         }
-        let start = Instant::now();
+        let asker = Asker {
+            transport,
+            client,
+            start: Instant::now(),
+        };
         let q = wire::parse_query(msg).ok()?;
         let mut buf = [0u8; MAX_KEY_LEN];
         let key: Key = q.key(&mut buf).into();
 
-        let (path, resp) = match self.lookup(&key, start) {
-            Lookup::Fresh { entry, .. } => (DnsPath::Cache, entry.render(&q, Instant::now(), None)),
+        let (path, entry) = match self.lookup(&key, asker.start) {
+            Lookup::Fresh { entry, .. } => (DnsPath::Cache, Some(entry)),
             Lookup::Stale(stale) => {
                 let refreshed =
-                    tokio::time::timeout(self.stale_refresh_timeout, self.fetch(key)).await;
+                    tokio::time::timeout(self.stale_refresh_timeout, self.fetch(key.clone())).await;
                 match refreshed {
-                    Ok(Some(entry)) => (DnsPath::Resolved, entry.render(&q, Instant::now(), None)),
-                    _ => (
-                        DnsPath::Stale,
-                        stale.render(&q, Instant::now(), Some(self.stale_ttl)),
-                    ),
+                    Ok(Some(entry)) => (DnsPath::Resolved, Some(entry)),
+                    _ => (DnsPath::Stale, Some(stale)),
                 }
             }
-            Lookup::Miss => match self.fetch(key).await {
-                Some(entry) => (DnsPath::Resolved, entry.render(&q, Instant::now(), None)),
-                None => (
-                    DnsPath::Failed,
-                    wire::error_response(msg, Some(q.question()), wire::RCODE_SERVFAIL),
-                ),
+            Lookup::Miss => match self.fetch(key.clone()).await {
+                Some(entry) => (DnsPath::Resolved, Some(entry)),
+                None => (DnsPath::Failed, None),
             },
         };
-        METRICS.dns_answered(transport, path, start.elapsed());
-        Some(finish(resp, &q, transport))
+        let resp = match (&entry, path) {
+            (Some(stale), DnsPath::Stale) => stale.render(&q, Instant::now(), Some(self.stale_ttl)),
+            (Some(entry), _) => entry.render(&q, Instant::now(), None),
+            (None, _) => wire::error_response(msg, Some(q.question()), wire::RCODE_SERVFAIL),
+        };
+        let resp = finish(resp, &q, transport);
+        Some(self.answered(&asker, path, resp, &key, entry.as_deref()))
     }
 
     /// Answers decided before the domain feeds changed count as expired: they are decided again,
@@ -163,7 +211,7 @@ impl Resolver {
             }
             _ => (upstream.await, None),
         };
-        let raw = raw
+        let (raw, origin) = raw
             .inspect_err(|e| {
                 METRICS.upstream_failed();
                 warn!(error = %e, "upstream resolution failed");
@@ -181,7 +229,8 @@ impl Resolver {
             (Some(p), _, Some(a)) => p.apply_derived(raw, a),
             _ => (raw, Applied::default()),
         };
-        let mut entry = Entry::build(key, &msg, &self.cache_cfg, Instant::now(), applied)?;
+        let mut entry =
+            Entry::build(key, &msg, &self.cache_cfg, Instant::now(), applied)?.with_origin(origin);
         if let Some(epoch) = epoch {
             entry = entry.with_epoch(epoch);
         }
@@ -190,13 +239,18 @@ impl Resolver {
         Some(entry)
     }
 
-    async fn upstream_answer(&self, key: &Key, qtype: u16) -> anyhow::Result<Vec<u8>> {
+    async fn upstream_answer(&self, key: &Key, qtype: u16) -> anyhow::Result<(Vec<u8>, Origin)> {
         let keep = self.policy.is_some() && policy::applies_to(qtype);
         if keep && let Lookup::Fresh { entry, .. } = self.upstream_answers.get(key, Instant::now())
         {
-            return Ok(entry.aged(Instant::now(), None));
+            return Ok((entry.aged(Instant::now(), None), Origin::default()));
         }
-        let raw = self.upstream.query(wire::upstream_query(key)).await?;
+        let start = Instant::now();
+        let (raw, server) = self.upstream.query(wire::upstream_query(key)).await?;
+        let origin = Origin {
+            upstream: Some(server),
+            upstream_time: start.elapsed(),
+        };
         if keep
             && let Some(entry) = Entry::build(
                 key,
@@ -208,7 +262,7 @@ impl Resolver {
         {
             self.upstream_answers.insert(key.clone(), Arc::new(entry));
         }
-        Ok(raw)
+        Ok((raw, origin))
     }
 
     /// Boxed because resolving a derived type resolves the A record through this same path.
@@ -231,6 +285,12 @@ impl Resolver {
             this.fetch(key).await;
         });
     }
+}
+
+struct Asker {
+    transport: Transport,
+    client: IpAddr,
+    start: Instant,
 }
 
 fn error_for(msg: &[u8], err: ParseError) -> Option<Vec<u8>> {
@@ -257,10 +317,13 @@ mod tests {
 
     use super::*;
     use crate::config::{Config, FeedKind, RerouteConfig, UpstreamConfig, UpstreamServer};
+    use crate::events::Recorder;
     use crate::feed::testutil::{FeedServer, feed_of};
     use crate::proxy::Proxy;
     use crate::routes::RouteTable;
     use crate::wire::testutil::*;
+
+    const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
     fn resolver() -> Arc<Resolver> {
         let cfg = Config::default();
@@ -279,12 +342,51 @@ mod tests {
         r.cache.insert(key.into_boxed_slice(), Arc::new(entry));
     }
 
+    /// What recording a query event costs a cache hit:
+    /// `cargo test --release --lib -- --ignored --nocapture fast_path_cost`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "benchmark"]
+    async fn fast_path_cost() {
+        const HITS: u32 = 500_000;
+        let cfg = Config::default();
+        let (recorder, rx) = Recorder::channel(8_192);
+        let stats = Arc::new(crate::stats::Stats::new(Vec::new(), 10_000, 10));
+        tokio::spawn(stats.clone().collect(rx));
+        let plain = resolver();
+        let recorded = Arc::new(
+            Resolver::new(Upstream::new(&cfg.upstream).unwrap(), None, &cfg.cache)
+                .with_recorder(recorder),
+        );
+        let req = query(1, "example.com", 1, None);
+        for r in [&plain, &recorded] {
+            seed(r, "example.com", &[[1, 2, 3, 4]]);
+        }
+        let dropped = METRICS.snapshot().events_dropped;
+        for (label, r) in [
+            ("without", &plain),
+            ("with", &recorded),
+            ("without", &plain),
+        ] {
+            let start = Instant::now();
+            for _ in 0..HITS {
+                assert!(matches!(
+                    r.try_fast(&req, Transport::Udp, CLIENT),
+                    Fast::Done(_)
+                ));
+            }
+            let per_hit = start.elapsed() / HITS;
+            println!("cache hit {label} the query log: {per_hit:?}");
+        }
+        let dropped = METRICS.snapshot().events_dropped - dropped;
+        println!("events dropped because the queue was full: {dropped} of {HITS}");
+    }
+
     #[tokio::test]
     async fn cache_hit_is_served_on_fast_path() {
         let r = resolver();
         seed(&r, "example.com", &[[1, 2, 3, 4]]);
         let req = query(0x4242, "example.com", 1, None);
-        let Fast::Done(resp) = r.try_fast(&req, Transport::Udp) else {
+        let Fast::Done(resp) = r.try_fast(&req, Transport::Udp, CLIENT) else {
             panic!("expected a cache hit")
         };
         assert_eq!(&resp[0..2], &[0x42, 0x42]);
@@ -295,14 +397,17 @@ mod tests {
     async fn miss_goes_to_slow_path() {
         let r = resolver();
         let req = query(1, "example.com", 1, None);
-        assert!(matches!(r.try_fast(&req, Transport::Udp), Fast::Slow));
+        assert!(matches!(
+            r.try_fast(&req, Transport::Udp, CLIENT),
+            Fast::Slow
+        ));
     }
 
     #[tokio::test]
     async fn canary_gets_nxdomain() {
         let r = resolver();
         let req = query(7, "use-application-dns.net", 1, None);
-        let Fast::Done(resp) = r.try_fast(&req, Transport::Udp) else {
+        let Fast::Done(resp) = r.try_fast(&req, Transport::Udp, CLIENT) else {
             panic!()
         };
         assert_eq!(wire::rcode(&resp), wire::RCODE_NXDOMAIN);
@@ -313,15 +418,21 @@ mod tests {
         let r = resolver();
         let mut req = query(7, "a.b", 1, None);
         req[5] = 0; // no question
-        let Fast::Done(resp) = r.try_fast(&req, Transport::Udp) else {
+        let Fast::Done(resp) = r.try_fast(&req, Transport::Udp, CLIENT) else {
             panic!()
         };
         assert_eq!(wire::rcode(&resp), wire::RCODE_FORMERR);
 
         let mut req = query(7, "a.b", 1, None);
         req[2] |= 0x80;
-        assert!(matches!(r.try_fast(&req, Transport::Udp), Fast::Drop));
-        assert!(matches!(r.try_fast(&[1, 2, 3], Transport::Udp), Fast::Drop));
+        assert!(matches!(
+            r.try_fast(&req, Transport::Udp, CLIENT),
+            Fast::Drop
+        ));
+        assert!(matches!(
+            r.try_fast(&[1, 2, 3], Transport::Udp, CLIENT),
+            Fast::Drop
+        ));
     }
 
     #[tokio::test]
@@ -330,19 +441,19 @@ mod tests {
         let ips: Vec<[u8; 4]> = (0..40).map(|i| [10, 0, 0, i]).collect();
         seed(&r, "big.example", &ips);
         let req = query(1, "big.example", 1, None);
-        let Fast::Done(udp) = r.try_fast(&req, Transport::Udp) else {
+        let Fast::Done(udp) = r.try_fast(&req, Transport::Udp, CLIENT) else {
             panic!()
         };
         assert_eq!(udp[2] & 0x02, 0x02);
         assert!(udp.len() <= 512);
-        let Fast::Done(tcp) = r.try_fast(&req, Transport::Tcp) else {
+        let Fast::Done(tcp) = r.try_fast(&req, Transport::Tcp, CLIENT) else {
             panic!()
         };
         assert_eq!(tcp[2] & 0x02, 0);
         assert!(tcp.len() > 512);
 
         let req = query(1, "big.example", 1, Some(1232));
-        let Fast::Done(edns) = r.try_fast(&req, Transport::Udp) else {
+        let Fast::Done(edns) = r.try_fast(&req, Transport::Udp, CLIENT) else {
             panic!()
         };
         assert_eq!(edns[2] & 0x02, 0);
@@ -443,12 +554,20 @@ mod tests {
         seed_upstream(&t.resolver, "example.test", &[[127, 0, 0, 1]], 300);
         let query = query(1, "example.test", wire::TYPE_A, None);
 
-        let first = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        let first = t
+            .resolver
+            .handle(&query, Transport::Udp, CLIENT)
+            .await
+            .unwrap();
         assert_eq!(answer(&first), (vec![Ipv4Addr::LOCALHOST], 1));
 
         // The served answer expires, the upstream one does not: still answered, upstream down.
         tokio::time::sleep(Duration::from_millis(1100)).await;
-        let second = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        let second = t
+            .resolver
+            .handle(&query, Transport::Udp, CLIENT)
+            .await
+            .unwrap();
         assert_eq!(wire::rcode(&second), wire::RCODE_NOERROR);
         // A served-stale answer would carry stale_ttl (30 s) instead of a fresh 1 s.
         assert_eq!(answer(&second), (vec![Ipv4Addr::LOCALHOST], 1));
@@ -468,7 +587,7 @@ mod tests {
                 return resp.clone();
             }
             let resp = resolver
-                .handle(&query(1, name, wire::TYPE_A, None), Transport::Udp)
+                .handle(&query(1, name, wire::TYPE_A, None), Transport::Udp, CLIENT)
                 .await
                 .unwrap();
             let ttl = Duration::from_secs(answer(&resp).1.into());
@@ -507,12 +626,20 @@ mod tests {
         seed_upstream(&t.resolver, "example.test", &[[10, 0, 0, 1]], 300);
         let query = query(1, "example.test", wire::TYPE_A, None);
 
-        let first = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        let first = t
+            .resolver
+            .handle(&query, Transport::Udp, CLIENT)
+            .await
+            .unwrap();
         assert_eq!(answer(&first), (vec![Ipv4Addr::new(10, 0, 0, 1)], 300));
 
         t.domain_server.set("example.test\n");
         t.feed.refresh().await.unwrap();
-        let second = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        let second = t
+            .resolver
+            .handle(&query, Transport::Udp, CLIENT)
+            .await
+            .unwrap();
         assert_eq!(answer(&second), (vec![REDIRECT], 60));
     }
 }

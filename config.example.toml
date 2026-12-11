@@ -103,3 +103,17 @@ health_target = "1.1.1.1:443"
 # /metrics (Prometheus), /healthz and /readyz.
 enabled = true
 listen = "0.0.0.0:9153"
+
+[admin]
+# Web administration UI and its API, on the [metrics] listen address. The login comes from the
+# DIENES_ADMIN_USERNAME and DIENES_ADMIN_PASSWORD environment variables (at least 8 characters).
+enabled = false
+# Keep every query (name, client and what was done with it) for the query log and the top lists.
+# Off by default: DNS queries are private.
+query_log = false
+# Queries kept in memory for the query log.
+query_log_size = 10000
+# Finished or rejected forwarded connections kept in memory.
+connection_log_size = 1000
+# How long (s) a login lasts.
+session_ttl_secs = 86400

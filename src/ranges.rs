@@ -48,6 +48,11 @@ impl Ranges {
         self.intervals.is_empty()
     }
 
+    /// Number of disjoint ranges, after merging adjacent and overlapping ones.
+    pub fn len(&self) -> usize {
+        self.intervals.len()
+    }
+
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
         let ip = u32::from(ip);
         let idx = self.intervals.partition_point(|&(start, _)| start <= ip);

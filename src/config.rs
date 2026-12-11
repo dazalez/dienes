@@ -13,6 +13,7 @@ pub struct Config {
     pub reroute: RerouteConfig,
     pub forwarder: ForwarderConfig,
     pub metrics: MetricsConfig,
+    pub admin: AdminConfig,
 }
 
 impl Config {
@@ -309,6 +310,35 @@ impl Default for MetricsConfig {
         Self {
             enabled: true,
             listen: "0.0.0.0:9153".parse().unwrap(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Serves the web administration UI and its API on `[metrics] listen`. The login comes from
+    /// `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`.
+    pub enabled: bool,
+    /// Keeps every query (name, client and what was done with it) for the query log and the
+    /// top lists. Off by default: DNS queries are private.
+    pub query_log: bool,
+    /// Queries kept in memory for the query log.
+    pub query_log_size: usize,
+    /// Finished or rejected forwarded connections kept in memory.
+    pub connection_log_size: usize,
+    /// Time (s) a login lasts.
+    pub session_ttl_secs: u64,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            query_log: false,
+            query_log_size: 10_000,
+            connection_log_size: 1_000,
+            session_ttl_secs: 86_400,
         }
     }
 }
