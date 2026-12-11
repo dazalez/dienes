@@ -111,6 +111,10 @@ impl Policy {
     }
 }
 
+pub fn applies_to(qtype: u16) -> bool {
+    qtype == wire::TYPE_A || is_derived_type(qtype)
+}
+
 pub fn is_derived_type(qtype: u16) -> bool {
     matches!(qtype, wire::TYPE_AAAA | wire::TYPE_HTTPS | wire::TYPE_SVCB)
 }

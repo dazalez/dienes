@@ -69,12 +69,18 @@ impl Entry {
     }
 
     pub fn render(&self, q: &Query<'_>, now: Instant, stale_ttl: Option<u32>) -> Vec<u8> {
-        let mut out = self.wire.to_vec();
+        let mut out = self.aged(now, stale_ttl);
         out[0..2].copy_from_slice(&q.msg[0..2]);
         out[2] = (out[2] & !0x01) | (q.msg[2] & 0x01);
         if self.question_end == q.question_end {
             out[wire::HEADER_LEN..q.question_end].copy_from_slice(q.question());
         }
+        out
+    }
+
+    /// The stored message with its TTLs reduced by the time spent in cache.
+    pub fn aged(&self, now: Instant, stale_ttl: Option<u32>) -> Vec<u8> {
+        let mut out = self.wire.to_vec();
         let elapsed = now.saturating_duration_since(self.stored_at).as_secs();
         let elapsed = u32::try_from(elapsed).unwrap_or(u32::MAX);
         for &(offset, original) in &self.ttls {

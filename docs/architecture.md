@@ -37,15 +37,42 @@ clients ──DNS──> AdGuard Home / Pi-hole / … ──DNS──> dienes �
 - If dienes goes down, the existing DNS uses its fallback: the network keeps resolving, only rerouting is lost.
 - Hits in the existing DNS's cache never reach dienes; misses add one LAN hop (< 1 ms).
 
-Required settings on the existing DNS (names are AdGuard Home's; Pi-hole and similar have equivalents):
+Required settings on the existing DNS (names are AdGuard Home's, `upstream_dns`, `upstream_mode`, `fallback_dns`,
+`cache_optimistic` and `cache_ttl_min` in its YAML; Pi-hole and similar have equivalents):
 
 | Setting | Value | Why |
 |---|---|---|
 | Upstream | dienes **only** (plain DNS, port 53) | Any other upstream could win the race and bypass rerouting |
-| Upstream mode | Not «parallel requests» | In parallel, another upstream would sometimes answer before dienes |
-| Fallback | Public resolvers (Cloudflare, Quad9…) | Keep resolving if dienes goes down |
-| Optimistic caching | **Disabled** | It serves expired answers: the real IP when a block has started, or dienes' IP when it has ended |
-| Minimum cache TTL | Not forced | It would extend rerouted answers (TTL 60 s) |
+| Upstream mode | `load_balance` (not `parallel`, not `fastest_addr`) | `parallel` adds nothing with a single upstream; `fastest_addr` makes AdGuard probe and pick among the IPs dienes returns, duplicating its decisions |
+| Fallback | Public resolvers (Cloudflare, Quad9…) | Only used when dienes does not respond: the network keeps resolving |
+| Optimistic caching | **Disabled** | It serves expired answers (with a short TTL) while refreshing them: the real IP after a block has started, or dienes' IP after it has ended |
+| Minimum cache TTL | `0` (not forced) | A higher value would extend rerouted answers past 60 s |
+
+#### Two caches in a row
+
+The DNS in front caches every answer for the TTL dienes serves. Two properties keep that from delaying decisions:
+
+- dienes serves the **remaining** TTL of its cached answers, not the original one, so both caches expire together
+  instead of adding up.
+- Answers holding candidate IPs are served with at most `answer_ttl` (60 s), so a block that starts or ends reaches the
+  clients within that time.
+
+The price would be that the DNS in front asks dienes again every minute for those domains, right when dienes' own copy
+has expired. To avoid paying an upstream round trip each time, dienes keeps the upstream answer for its **real** TTL
+(e.g. 300 s) apart from the answer it served, and simply applies the policy again to it, with the cached verdicts.
+
+#### Checking a deployment
+
+With dienes behind the existing DNS server (`<dns>` below), and `<dienes>` its own address:
+
+1. **dienes answers:** `dig @<dienes> example.com` returns addresses.
+2. **The DNS in front uses dienes:** stop dienes; `dig @<dns> some-new-name.example.org` must still resolve (fallback),
+   and dienes' logs must show queries again once it is back.
+3. **TTLs are not stretched:** for a domain on Cloudflare, `dig @<dns> <domain>` twice, a few seconds apart, shows a
+   TTL of 60 s or less that decreases; a constant or larger TTL means a forced minimum TTL or optimistic caching.
+4. **During an active block** (the feed reports it in dienes' logs): for a domain on a blocked IP,
+   `dig @<dns> <domain> A` returns `redirect_ip`; `AAAA` and `HTTPS` return no answers; and the site loads in a
+   browser. Within about a minute after the block ends, `A` returns the real addresses again.
 
 ### Standalone
 
@@ -108,6 +135,8 @@ Status: ✅ implemented · ⏳ pending.
   question (keeping the client's letter case), the RD bit and the TTLs.
 - Background refresh (*prefetch*) of entries queried close to expiry.
 - *Serve-stale* (RFC 8767): if the upstream fails, the last known answer is served with a short TTL.
+- With rerouting enabled, A/AAAA/HTTPS/SVCB answers are also kept as the upstream sent them, for their real TTL, so the
+  policy can be applied again after the shorter served TTL expires without asking the upstream.
 
 ### [3] DoH upstream ✅
 - Several DoH resolvers (RFC 8484) raced in parallel; the first valid response wins. SERVFAIL/REFUSED are only used

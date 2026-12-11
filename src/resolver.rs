@@ -27,6 +27,9 @@ pub enum Fast {
 
 pub struct Resolver {
     cache: DnsCache,
+    /// Upstream answers kept for their own TTL, so the policy can be applied again after the
+    /// shorter served TTL expires without asking the upstream.
+    upstream_answers: DnsCache,
     upstream: Upstream,
     flights: SingleFlight<Key, Option<Arc<Entry>>>,
     policy: Option<Policy>,
@@ -39,6 +42,7 @@ impl Resolver {
     pub fn new(upstream: Upstream, policy: Option<Policy>, cfg: &CacheConfig) -> Self {
         Self {
             cache: DnsCache::new(cfg),
+            upstream_answers: DnsCache::new(cfg),
             upstream,
             flights: SingleFlight::default(),
             policy,
@@ -117,7 +121,7 @@ impl Resolver {
 
     async fn resolve(&self, key: &Key) -> Option<Arc<Entry>> {
         let qtype = wire::key_qtype(key);
-        let upstream = self.upstream.query(wire::upstream_query(key));
+        let upstream = self.upstream_answer(key, qtype);
         // Derived types need the A decision for the same name; resolve both at once.
         let (raw, a_applied) = match &self.policy {
             Some(_) if policy::is_derived_type(qtype) => {
@@ -151,6 +155,27 @@ impl Resolver {
         )?);
         self.cache.insert(key.clone(), entry.clone());
         Some(entry)
+    }
+
+    async fn upstream_answer(&self, key: &Key, qtype: u16) -> anyhow::Result<Vec<u8>> {
+        let keep = self.policy.is_some() && policy::applies_to(qtype);
+        if keep && let Lookup::Fresh { entry, .. } = self.upstream_answers.get(key, Instant::now())
+        {
+            return Ok(entry.aged(Instant::now(), None));
+        }
+        let raw = self.upstream.query(wire::upstream_query(key)).await?;
+        if keep
+            && let Some(entry) = Entry::build(
+                key,
+                &raw,
+                &self.cache_cfg,
+                Instant::now(),
+                Applied::default(),
+            )
+        {
+            self.upstream_answers.insert(key.clone(), Arc::new(entry));
+        }
+        Ok(raw)
     }
 
     /// Boxed because resolving a derived type resolves the A record through this same path.
@@ -193,8 +218,15 @@ fn finish(resp: Vec<u8>, q: &Query<'_>, transport: Transport) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
+    use tokio::net::TcpListener;
+
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, RerouteConfig, UpstreamConfig, UpstreamServer};
+    use crate::feed::testutil::{FeedServer, feed_of};
+    use crate::proxy::Proxy;
+    use crate::routes::RouteTable;
     use crate::wire::testutil::*;
 
     fn resolver() -> Arc<Resolver> {
@@ -281,5 +313,149 @@ mod tests {
             panic!()
         };
         assert_eq!(edns[2] & 0x02, 0);
+    }
+
+    const REDIRECT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
+
+    /// Resolver with rerouting enabled whose upstream is unreachable, so every answer must come
+    /// from what the test seeds. 127.0.0.1 is reachable, the feed starts with no block.
+    struct Rerouting {
+        resolver: Arc<Resolver>,
+        feed_server: FeedServer,
+        feed: Arc<crate::feed::Feed>,
+        _listener: TcpListener,
+    }
+
+    async fn rerouting(answer_ttl: u32) -> Rerouting {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = Upstream::new(&UpstreamConfig {
+            timeout_ms: 300,
+            servers: vec![UpstreamServer {
+                url: "https://upstream.invalid/dns-query".into(),
+                bootstrap: vec!["127.0.0.1:1".parse().unwrap()],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        let feed_server = FeedServer::start("").await;
+        let feed = Arc::new(feed_of(&[feed_server.url()], 600));
+        feed.refresh().await.unwrap();
+        let proxy = Proxy::new(
+            "127.0.0.1:1",
+            None,
+            Duration::from_secs(1),
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        proxy.set_healthy(true);
+        let cfg = RerouteConfig {
+            candidate_ranges: vec!["127.0.0.0/8".into()],
+            probe_port: listener.local_addr().unwrap().port(),
+            answer_ttl,
+            ..Default::default()
+        };
+        let policy = Policy::new(
+            &cfg,
+            REDIRECT,
+            Arc::new(RouteTable::new(Duration::from_secs(60))),
+            Arc::new(proxy),
+            Some(feed.clone()),
+        )
+        .unwrap();
+        let resolver = Arc::new(Resolver::new(
+            upstream,
+            Some(policy),
+            &CacheConfig::default(),
+        ));
+        Rerouting {
+            resolver,
+            feed_server,
+            feed,
+            _listener: listener,
+        }
+    }
+
+    fn seed_upstream(r: &Resolver, name: &str, ips: &[[u8; 4]], ttl: u32) {
+        let key = [encode_name(name), vec![0, 1, 0, 1]].concat();
+        let raw = a_response(name, ips, ttl);
+        let entry =
+            Entry::build(&key, &raw, &r.cache_cfg, Instant::now(), Applied::default()).unwrap();
+        r.upstream_answers
+            .insert(key.into_boxed_slice(), Arc::new(entry));
+    }
+
+    fn answer(resp: &[u8]) -> (Vec<Ipv4Addr>, u32) {
+        let info = wire::parse_response(resp).unwrap();
+        let ttl = info
+            .records
+            .iter()
+            .filter(|r| r.rtype != wire::TYPE_OPT)
+            .map(|r| r.ttl)
+            .min()
+            .unwrap_or(0);
+        (wire::a_addresses(resp, &info), ttl)
+    }
+
+    #[tokio::test]
+    async fn policy_is_reapplied_without_asking_the_upstream() {
+        let t = rerouting(1).await;
+        seed_upstream(&t.resolver, "example.test", &[[127, 0, 0, 1]], 300);
+        let query = query(1, "example.test", wire::TYPE_A, None);
+
+        let first = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        assert_eq!(answer(&first), (vec![Ipv4Addr::LOCALHOST], 1));
+
+        // The served answer expires, the upstream one does not: still answered, upstream down.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let second = t.resolver.handle(&query, Transport::Udp).await.unwrap();
+        assert_eq!(wire::rcode(&second), wire::RCODE_NOERROR);
+        // A served-stale answer would carry stale_ttl (30 s) instead of a fresh 1 s.
+        assert_eq!(answer(&second), (vec![Ipv4Addr::LOCALHOST], 1));
+    }
+
+    /// A caching DNS server in front of dienes, like AdGuard Home: it keeps each answer for the
+    /// TTL dienes served and only asks again once it expires.
+    struct FrontCache {
+        stored: Option<(Vec<u8>, Instant)>,
+    }
+
+    impl FrontCache {
+        async fn ask(&mut self, resolver: &Arc<Resolver>, name: &str) -> Vec<u8> {
+            if let Some((resp, expires)) = &self.stored
+                && Instant::now() < *expires
+            {
+                return resp.clone();
+            }
+            let resp = resolver
+                .handle(&query(1, name, wire::TYPE_A, None), Transport::Udp)
+                .await
+                .unwrap();
+            let ttl = Duration::from_secs(answer(&resp).1.into());
+            self.stored = Some((resp.clone(), Instant::now() + ttl));
+            resp
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cache_in_front_sees_a_new_block_within_the_served_ttl() {
+        let t = rerouting(1).await;
+        seed_upstream(&t.resolver, "example.test", &[[127, 0, 0, 1]], 300);
+        let mut front = FrontCache { stored: None };
+
+        assert_eq!(
+            answer(&front.ask(&t.resolver, "example.test").await).0,
+            [Ipv4Addr::LOCALHOST]
+        );
+
+        let block_start = Instant::now();
+        t.feed_server.set("127.0.0.1\n");
+        t.feed.refresh().await.unwrap();
+        let rerouted = loop {
+            let ips = answer(&front.ask(&t.resolver, "example.test").await).0;
+            if ips == [REDIRECT] {
+                break block_start.elapsed();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(rerouted <= Duration::from_millis(1500), "took {rerouted:?}");
     }
 }

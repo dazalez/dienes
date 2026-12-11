@@ -79,9 +79,11 @@ if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`
 
 ## Using it with AdGuard Home / Pi-hole
 
-Set dienes as the **only** upstream and public resolvers as fallback. Disable parallel requests, optimistic caching
-and any forced minimum TTL: otherwise your DNS could bypass dienes or serve outdated decisions. See
-[`docs/architecture.md`](docs/architecture.md#network-integration).
+Set dienes as the **only** upstream, public resolvers as fallback and the upstream mode to load balancing (not
+parallel requests, not fastest IP). Disable optimistic caching and any forced minimum TTL: otherwise your DNS could
+bypass dienes or serve outdated decisions. dienes is built to sit behind a caching DNS: its served TTLs keep both caches
+in step, and decisions reach clients within a minute. Settings, explanation and a checklist to verify a deployment are
+in [`docs/architecture.md`](docs/architecture.md#network-integration).
 
 ## Roadmap
 
