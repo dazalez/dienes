@@ -18,6 +18,7 @@ use crate::events::QueryEvent;
 use crate::feed::{Feed, FeedStatus};
 use crate::metrics::METRICS;
 use crate::proxy::Proxy;
+use crate::reload::ConfigFile;
 use crate::resolver::Resolver;
 use crate::routes::RouteTable;
 use crate::stats::{QueryFilter, Range, Stats};
@@ -46,6 +47,7 @@ pub struct Sources {
     pub routes: Option<Arc<RouteTable>>,
     pub proxy: Option<Arc<Proxy>>,
     pub feed: Option<Arc<Feed>>,
+    pub config_file: Option<Arc<ConfigFile>>,
 }
 
 pub struct Web {
@@ -63,6 +65,7 @@ impl Web {
         stats: Arc<Stats>,
         events: Option<mpsc::Receiver<QueryEvent>>,
         sources: Sources,
+        sessions: Arc<Sessions>,
     ) -> Self {
         Self {
             stats,
@@ -70,18 +73,21 @@ impl Web {
             auth: Auth {
                 credentials,
                 ttl: Duration::from_secs(cfg.session_ttl_secs.max(60)),
-                sessions: Mutex::default(),
+                sessions,
             },
             sources,
         }
     }
 
-    /// Starts sampling the counters and collecting query events.
-    pub fn start(&self) {
-        tokio::spawn(self.stats.clone().sample());
-        if let Some(rx) = self.events.lock().unwrap().take() {
-            tokio::spawn(self.stats.clone().collect(rx));
-        }
+    /// Samples the counters and collects query events, until dropped.
+    pub async fn run(&self) {
+        let events = self.events.lock().unwrap().take();
+        let collect = async {
+            if let Some(rx) = events {
+                self.stats.clone().collect(rx).await;
+            }
+        };
+        tokio::join!(self.stats.clone().sample(), collect);
     }
 
     pub async fn handle(&self, req: &Request) -> Response {
@@ -117,6 +123,9 @@ impl Web {
             ("POST", "backup") => self.import(req).await,
             ("GET", "routing") => ok(self.routing()),
             ("GET", "detector") => ok(self.detector()),
+            ("GET", "config") => self.config().await,
+            ("POST", "config") => self.save_config(req, true).await,
+            ("POST", "config/validate") => self.save_config(req, false).await,
             _ => error("404 Not Found", "no such endpoint"),
         };
         response.with_header("cache-control", "no-store".into())
@@ -181,6 +190,48 @@ impl Web {
         }
     }
 
+    async fn config(&self) -> Response {
+        let Some(file) = &self.sources.config_file else {
+            return ok(json!({ "file": null }));
+        };
+        match file.status().await {
+            Ok(status) => ok(json!({ "file": status })),
+            Err(e) => error("500 Internal Server Error", &format!("{e:#}")),
+        }
+    }
+
+    /// Checks the configuration sent and, when `save`, writes it to the file.
+    async fn save_config(&self, req: &Request, save: bool) -> Response {
+        #[derive(Deserialize)]
+        struct Save {
+            text: String,
+        }
+        let Some(file) = &self.sources.config_file else {
+            return error(
+                "409 Conflict",
+                "dienes was started without a configuration file",
+            );
+        };
+        // As with the login, a JSON body rules out cross-site requests.
+        let is_json = req
+            .header("content-type")
+            .is_some_and(|t| t.starts_with("application/json"));
+        let Some(sent) = serde_json::from_slice::<Save>(&req.body)
+            .ok()
+            .filter(|_| is_json)
+        else {
+            return error("400 Bad Request", "expected the configuration as JSON text");
+        };
+        let checked = match save {
+            true => file.write(&sent.text).await,
+            false => crate::reload::parse(&sent.text).map(drop),
+        };
+        match checked {
+            Ok(()) => ok(json!({})),
+            Err(e) => error("400 Bad Request", &format!("{e:#}")),
+        }
+    }
+
     async fn login(&self, req: &Request) -> Response {
         #[derive(Deserialize)]
         struct Login {
@@ -215,7 +266,7 @@ impl Web {
 
     fn logout(&self, req: &Request) -> Response {
         if let Some(token) = session_token(req) {
-            self.auth.sessions.lock().unwrap().remove(token);
+            self.auth.sessions.0.lock().unwrap().remove(token);
         }
         ok(json!({})).with_header(
             "set-cookie",
@@ -375,11 +426,14 @@ impl Credentials {
     }
 }
 
+/// Logins, kept across configuration reloads.
+#[derive(Default)]
+pub struct Sessions(Mutex<HashMap<String, Instant>>);
+
 struct Auth {
     credentials: Credentials,
     ttl: Duration,
-    /// Token → expiry.
-    sessions: Mutex<HashMap<String, Instant>>,
+    sessions: Arc<Sessions>,
 }
 
 impl Auth {
@@ -394,7 +448,7 @@ impl Auth {
         getrandom::getrandom(&mut bytes).ok()?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let now = Instant::now();
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.0.lock().unwrap();
         sessions.retain(|_, expiry| *expiry > now);
         sessions.insert(token.clone(), now + self.ttl);
         Some(token)
@@ -403,6 +457,7 @@ impl Auth {
     fn is_valid(&self, req: &Request) -> bool {
         session_token(req).is_some_and(|token| {
             self.sessions
+                .0
                 .lock()
                 .unwrap()
                 .get(token)
@@ -479,6 +534,14 @@ mod tests {
     }
 
     async fn serve_stats(stats: Stats) -> SocketAddr {
+        serve_with(stats, None, Arc::default()).await
+    }
+
+    async fn serve_with(
+        stats: Stats,
+        config_file: Option<Arc<ConfigFile>>,
+        sessions: Arc<Sessions>,
+    ) -> SocketAddr {
         let cfg = Config::default();
         let resolver = Arc::new(Resolver::new(
             Upstream::new(&cfg.upstream).unwrap(),
@@ -499,7 +562,9 @@ mod tests {
                 routes: None,
                 proxy: None,
                 feed: None,
+                config_file,
             },
+            sessions,
         );
         let admin = Admin::bind("127.0.0.1:0".parse().unwrap())
             .await
@@ -532,6 +597,17 @@ mod tests {
             addr,
             format!(
                 "POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await
+    }
+
+    async fn post(addr: SocketAddr, path: &str, cookie: &str, kind: &str, body: &str) -> String {
+        send(
+            addr,
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             ),
         )
@@ -714,5 +790,105 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secret!"));
         assert!(!constant_time_eq(b"", b"x"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[tokio::test]
+    async fn the_configuration_file_is_shown_and_written() {
+        let path = std::env::temp_dir().join(format!("dienes-web-{}.toml", std::process::id()));
+        std::fs::write(&path, "[cache]\nmax_entries = 10\n").unwrap();
+        let (file, _) = ConfigFile::load(path.clone()).unwrap();
+        let stats = Stats::new(Vec::new(), 10, 10);
+        let addr = serve_with(stats, Some(Arc::new(file)), Arc::default()).await;
+        let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
+
+        let shown = get(addr, "/api/config", &cookie).await;
+        assert!(shown.contains("max_entries = 10"), "{shown}");
+        assert!(shown.contains("\"applied\":true") && shown.contains("\"writable\":true"));
+
+        let save = |text: &str| json!({ "text": text }).to_string();
+        let valid = post(
+            addr,
+            "/api/config/validate",
+            &cookie,
+            "application/json",
+            &save(""),
+        )
+        .await;
+        assert!(valid.starts_with("HTTP/1.1 200"), "{valid}");
+        let typo = post(
+            addr,
+            "/api/config",
+            &cookie,
+            "application/json",
+            &save("[cache]\nmax_entriez = 1\n"),
+        )
+        .await;
+        assert!(
+            typo.starts_with("HTTP/1.1 400") && typo.contains("max_entriez"),
+            "{typo}"
+        );
+        let text = "[cache]\nmax_entries = 20\n";
+        let cross_site = post(addr, "/api/config", &cookie, "text/plain", &save(text)).await;
+        assert!(cross_site.starts_with("HTTP/1.1 400"));
+        assert!(
+            post(addr, "/api/config", "", "application/json", &save(text))
+                .await
+                .starts_with("HTTP/1.1 401")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[cache]\nmax_entries = 10\n"
+        );
+
+        let saved = post(
+            addr,
+            "/api/config",
+            &cookie,
+            "application/json",
+            &save(text),
+        )
+        .await;
+        assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(
+            get(addr, "/api/config", &cookie)
+                .await
+                .contains("\"applied\":false")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn without_a_file_there_is_no_configuration_to_edit() {
+        let addr = serve().await;
+        let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
+        assert!(
+            get(addr, "/api/config", &cookie)
+                .await
+                .contains("{\"file\":null}")
+        );
+        let save = post(
+            addr,
+            "/api/config",
+            &cookie,
+            "application/json",
+            "{\"text\":\"\"}",
+        )
+        .await;
+        assert!(save.starts_with("HTTP/1.1 409"), "{save}");
+    }
+
+    #[tokio::test]
+    async fn logins_outlive_a_reload() {
+        let sessions = Arc::new(Sessions::default());
+        let stats = || Stats::new(Vec::new(), 10, 10);
+        let before = serve_with(stats(), None, sessions.clone()).await;
+        let cookie = cookie_of(&login(before, "admin", "correct horse").await);
+        let after = serve_with(stats(), None, sessions).await;
+        assert!(
+            get(after, "/api/status", &cookie)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
     }
 }

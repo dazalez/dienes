@@ -8,6 +8,9 @@ kind: Namespace
 metadata:
   name: dienes
 ---
+# The first configuration: copied to the data volume when it holds none, so that the web UI can
+# edit it there. Later changes to this ConfigMap are not applied: edit the file from the web UI, or
+# delete /data/config.toml to copy this one again at the next start.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -28,7 +31,7 @@ data:
     [storage]
     path = "/data/dienes.sqlite"
 ---
-# The SQLite file of [storage]: probe verdicts and the web UI's history.
+# The configuration file and the SQLite file of [storage]: probe verdicts and the web UI's history.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -76,14 +79,32 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
-        # The distroless nonroot user owns the data volume.
+        # The distroless nonroot user owns the data volume and the configuration file in it.
+        runAsUser: 65532
+        runAsGroup: 65532
         fsGroup: 65532
         sysctls:
           - name: net.ipv4.ip_unprivileged_port_start
             value: "0"
+      initContainers:
+        - name: seed-config
+          image: busybox:1.37
+          command: [sh, -c, "[ -e /data/config.toml ] || cp /etc/dienes/config.toml /data/config.toml"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/dienes
+              readOnly: true
+            - name: data
+              mountPath: /data
       containers:
         - name: dienes
           image: registry.example.com/dienes:0.5.0
+          args: [--config, /data/config.toml]
           # envFrom:
           #   - secretRef:
           #       name: dienes-proxy
@@ -108,9 +129,6 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - name: config
-              mountPath: /etc/dienes
-              readOnly: true
             - name: data
               mountPath: /data
       volumes:

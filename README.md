@@ -73,6 +73,8 @@ Log verbosity is controlled with `RUST_LOG` (default `info`).
 - **Kubernetes:** [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml), a single replica behind `LoadBalancer`
   Services sharing one address, with probes on `/readyz` and `/healthz`.
 - Both keep `[storage]` (the SQLite file) on a volume mounted at `/data`, owned by the image's non-root user.
+- Both leave the configuration file writable, so the web UI can edit it: Compose mounts `config.toml` from the host
+  (owned by UID 65532), and Kubernetes keeps it in `/data`, copied from the ConfigMap on the first start only.
 
 Then point your DNS server at dienes and go through the
 [deployment checklist](docs/architecture.md#checking-a-deployment).
@@ -99,6 +101,8 @@ With `[admin] enabled = true`, the same port also serves a web UI in English and
 - **Rerouting:** the route table, open tunnels and recent forwarded or rejected connections.
 - **Detector:** block feeds, proxy health and cached probe verdicts.
 - **Backup:** size of the database and buttons to export it or import a previous export (with `[storage] path`).
+- **Configuration:** the configuration file, edited as text, validated before it is saved and applied without
+  restarting the process.
 
 The query log and the top lists need `[admin] query_log = true`: DNS queries are private, so they are not kept by
 default. Nothing is added to the time a query waits: time series come from
@@ -136,6 +140,10 @@ To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `
 if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables, and the
 web UI login from `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`.
 
+dienes watches its configuration file and applies a valid change on its own, whether it comes from the web UI or
+from an editor: it rebuilds every component in the same process, so the cache starts empty and open tunnels are cut.
+An invalid file is ignored and the previous configuration keeps running.
+
 ## Using it with AdGuard Home / Pi-hole
 
 Set dienes as the **only** upstream, public resolvers as fallback and the upstream mode to load balancing (not
@@ -165,6 +173,8 @@ Each step is delivered working and tested before the next one starts.
    explains how each answer was decided, the route table, forwarded connections and the detector's state.
 8. [x] **Persistence:** an optional embedded SQLite file keeps the web UI's history and the probe verdicts across
    restarts, with export and import from the web UI for backups.
+9. [x] **Configuration from the web UI:** the configuration file is watched and applied without restarting the
+   process, and the web UI shows, validates and edits it.
 
 Smaller pending items:
 

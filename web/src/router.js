@@ -11,6 +11,7 @@ export const router = createRouter({
     { path: "/routing", name: "routing", component: () => import("@/pages/Routing.vue") },
     { path: "/detector", name: "detector", component: () => import("@/pages/Detector.vue") },
     { path: "/backup", name: "backup", component: () => import("@/pages/Backup.vue") },
+    { path: "/config", name: "config", component: () => import("@/pages/Config.vue") },
     { path: "/:rest(.*)*", redirect: "/" }
   ]
 })

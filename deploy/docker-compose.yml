@@ -29,7 +29,9 @@ services:
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     volumes:
-      - ./config.toml:/etc/dienes/config.toml:ro
+      # Writable, so the web UI can edit it: dienes runs as UID 65532, so on the host run
+      # `sudo chown 65532 config.toml` once. Edits made on the host are applied too.
+      - ./config.toml:/etc/dienes/config.toml
       - dienes-data:/data # [storage] path
     # environment:
     #   DIENES_PROXY_USERNAME: user

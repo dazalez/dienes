@@ -270,6 +270,7 @@ Nothing it shows costs the DNS path anything it has to wait for:
   proxy failure, connection limit), the last `connection_log_size` of them.
 - **State:** the route table, the cached verdicts, each feed list (freshness, entries, last error) and the proxy
   are read when a page asks for them.
+- **Configuration:** the file, edited as text and applied by a reload (see [Reloading](#reloading-)).
 
 #### Persistence ✅
 Optional (`[storage] path`): an embedded SQLite file (`rusqlite` with SQLite compiled in) that keeps the time series,
@@ -295,6 +296,22 @@ A TOML file (`--config PATH` or the `DIENES_CONFIG` variable); every field has a
 `type` (`ips` or `domains`); the `[feed]` section of versions before 0.2.0 is rejected. Proxy credentials are read
 from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`, never from the file. Setting `reroute.redirect_ip` without
 `forwarder.proxy` is a startup error.
+
+### Reloading ✅
+dienes checks the file every 2 s (and at once when the web UI writes it). When it holds a valid configuration other
+than the running one, every task stops, its sockets are released and every component is built again from the new
+file, in the same process: the listeners are unavailable for a few milliseconds, the cache starts empty, open
+tunnels are cut and what the web UI keeps only in memory is lost (with `[storage]` the history and the verdicts are
+read back). Logins survive. A socket still held by a query being answered delays the new bind, retried for up to 5 s;
+if the new configuration cannot start, the previous one is started again and the error is shown in the web UI. An
+invalid file is never applied and its error is shown the same way.
+
+The web UI's **Configuration** page shows the file and edits it as text, so its comments are kept: `POST
+/api/config/validate` checks a text and `POST /api/config` writes it (JSON bodies only, like the login), refused when
+it is not a valid configuration. The file is rewritten in place, since a bind-mounted file cannot be replaced by a
+rename; the watcher does not read it while it is being written. A read-only file (a Kubernetes ConfigMap, a `:ro`
+mount) is shown read-only, and changes made to it from outside are applied all the same. The Kubernetes example
+therefore keeps the file on the data volume, copied from the ConfigMap only when the volume has none.
 
 ## Stack
 

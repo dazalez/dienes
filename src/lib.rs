@@ -13,6 +13,7 @@ pub mod metrics;
 pub mod policy;
 pub mod proxy;
 pub mod ranges;
+pub mod reload;
 pub mod resolver;
 pub mod routes;
 pub mod server;
@@ -36,20 +37,32 @@ use crate::feed::Feed;
 use crate::forwarder::Forwarder;
 use crate::policy::Policy;
 use crate::proxy::Proxy;
+use crate::reload::ConfigFile;
 use crate::resolver::Resolver;
 use crate::routes::RouteTable;
 use crate::server::Server;
 use crate::stats::Stats;
 use crate::store::Store;
 use crate::upstream::Upstream;
-use crate::web::{Credentials, Sources, Web};
+use crate::web::{Credentials, Sessions, Sources, Web};
 
 /// Query events waiting for the admin UI; past this they are dropped, never waited for.
 const EVENT_QUEUE: usize = 8_192;
 
+/// What outlives a configuration reload.
+#[derive(Default)]
+pub struct Lasting {
+    pub config_file: Option<Arc<ConfigFile>>,
+    pub sessions: Arc<Sessions>,
+}
+
 /// Builds every component and binds the sockets, without connecting to upstreams or the
 /// proxy yet.
 pub async fn bind(cfg: &Config) -> Result<Server> {
+    bind_with(cfg, &Lasting::default()).await
+}
+
+pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
     let upstream = Upstream::new(&cfg.upstream)?;
     let admin_ui = match cfg.admin.enabled {
         true if !cfg.metrics.enabled => bail!("[admin] enabled needs [metrics] enabled"),
@@ -131,8 +144,17 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
                 routes,
                 proxy,
                 feed: feed.clone(),
+                config_file: lasting.config_file.clone(),
             };
-            Some(admin.with_web(Web::new(&cfg.admin, credentials, stats, events, sources)))
+            let web = Web::new(
+                &cfg.admin,
+                credentials,
+                stats,
+                events,
+                sources,
+                lasting.sessions.clone(),
+            );
+            Some(admin.with_web(web))
         }
         (admin, ..) => admin,
     };

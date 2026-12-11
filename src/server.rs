@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
@@ -76,20 +76,35 @@ impl Server {
     /// Opens the upstream connections so the first query does not pay for the handshake, and
     /// checks the proxy and fetches the block feed so rerouting can start right away.
     pub async fn warm_up(&self) {
-        let proxy = async {
-            if let Some(f) = &self.forwarder {
-                f.proxy().check().await;
-            }
-        };
-        let feed = async {
-            if let Some(feed) = &self.feed {
-                feed.refresh_logged().await;
-            }
-        };
-        tokio::join!(self.resolver.upstream().warm_up(), proxy, feed);
+        self.warm_up_task().await;
+    }
+
+    /// `warm_up`, owning what it needs, to run while serving.
+    pub fn warm_up_task(&self) -> impl Future<Output = ()> + Send + 'static {
+        let resolver = self.resolver.clone();
+        let proxy = self.forwarder.as_ref().map(|f| f.proxy().clone());
+        let feed = self.feed.clone();
+        async move {
+            let proxy = async {
+                if let Some(proxy) = proxy {
+                    proxy.check().await;
+                }
+            };
+            let feed = async {
+                if let Some(feed) = feed {
+                    feed.refresh_logged().await;
+                }
+            };
+            tokio::join!(resolver.upstream().warm_up(), proxy, feed);
+        }
     }
 
     pub async fn serve(self) -> Result<()> {
+        self.serve_until(std::future::pending::<()>()).await
+    }
+
+    /// Serves until `stop` completes, then stops every task, so the sockets are released.
+    pub async fn serve_until<T>(self, stop: impl Future<Output = T>) -> Result<T> {
         info!(udp = %self.udp_addr(), tcp = %self.tcp_addr(), "dienes listening");
         crate::metrics::METRICS.set_ready();
         let mut tasks = JoinSet::new();
@@ -106,11 +121,17 @@ impl Server {
         if let Some(admin) = self.admin {
             tasks.spawn(admin.serve());
         }
-        // Tasks never finish unless they panic.
-        if let Some(res) = tasks.join_next().await {
-            res.context("a server task ended unexpectedly")?;
-        }
-        Ok(())
+        let stopped = tokio::select! {
+            res = tasks.join_next() => {
+                if let Some(res) = res {
+                    res.context("a server task failed")?;
+                }
+                bail!("a server task ended unexpectedly");
+            }
+            stopped = stop => stopped,
+        };
+        tasks.shutdown().await;
+        Ok(stopped)
     }
 }
 

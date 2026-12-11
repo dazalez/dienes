@@ -216,6 +216,26 @@ async fn metrics_and_readiness_are_served() {
 }
 
 #[tokio::test]
+async fn a_stopped_server_releases_its_sockets() {
+    let mut cfg = Config::default();
+    cfg.server.listen = "127.0.0.1:0".parse().unwrap();
+    cfg.metrics.listen = "127.0.0.1:0".parse().unwrap();
+    let server = dienes::bind(&cfg).await.unwrap();
+    let (udp_addr, tcp_addr) = (server.udp_addr(), server.tcp_addr());
+    let admin = server.admin_addr().unwrap();
+    let stopped = server
+        .serve_until(tokio::time::sleep(Duration::from_millis(100)))
+        .await;
+    assert!(stopped.is_ok());
+
+    UdpSocket::bind(udp_addr).await.expect("UDP released");
+    TcpListener::bind(tcp_addr).await.expect("TCP released");
+    TcpListener::bind(admin)
+        .await
+        .expect("admin listener released");
+}
+
+#[tokio::test]
 async fn rerouting_requires_a_proxy() {
     let mut cfg = Config::default();
     cfg.reroute.redirect_ip = Some(REDIRECT);

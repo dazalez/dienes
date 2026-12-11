@@ -111,7 +111,7 @@ impl Forwarder {
         self.http.local_addr().expect("bound TCP socket")
     }
 
-    pub fn proxy(&self) -> &Proxy {
+    pub fn proxy(&self) -> &Arc<Proxy> {
         &self.proxy
     }
 

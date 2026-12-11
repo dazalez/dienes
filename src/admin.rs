@@ -15,7 +15,8 @@ use crate::metrics::METRICS;
 use crate::web::Web;
 
 const MAX_REQUEST_HEAD: usize = 8 * 1024;
-const MAX_REQUEST_BODY: usize = 16 * 1024;
+/// Room for a configuration file with long lists.
+const MAX_REQUEST_BODY: usize = 256 * 1024;
 const MAX_UPLOAD: u64 = 4 << 30;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Time to upload or download a backup, after the request head arrived.
@@ -153,21 +154,26 @@ impl Admin {
             ""
         };
         info!(addr = %self.addr(), "metrics, health endpoints{ui} listening");
-        if let Some(web) = &self.web {
-            web.start();
-        }
-        loop {
-            match self.listener.accept().await {
-                Ok((stream, _)) => {
-                    let web = self.web.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = respond(stream, web).await {
-                            debug!(error = %e, "admin request failed");
-                        }
-                    });
+        let accept = async {
+            loop {
+                match self.listener.accept().await {
+                    Ok((stream, _)) => {
+                        let web = self.web.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = respond(stream, web).await {
+                                debug!(error = %e, "admin request failed");
+                            }
+                        });
+                    }
+                    Err(e) => debug!(error = %e, "TCP accept error"),
                 }
-                Err(e) => debug!(error = %e, "TCP accept error"),
             }
+        };
+        match &self.web {
+            Some(web) => {
+                tokio::join!(accept, web.run());
+            }
+            None => accept.await,
         }
     }
 }

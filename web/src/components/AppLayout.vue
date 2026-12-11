@@ -57,7 +57,7 @@ const link = (name) => ({
   key: name,
   label: () => h(RouterLink, { to: { name } }, { default: () => t(`nav.${name}`) })
 })
-const menu = computed(() => ["overview", "queries", "routing", "detector", "backup"].map(link))
+const menu = computed(() => ["overview", "queries", "routing", "detector", "backup", "config"].map(link))
 
 const themeIcons = { light: LightModeOutlined, dark: DarkModeOutlined, auto: BrightnessAutoOutlined }
 const themeOptions = computed(() => ["light", "dark", "auto"].map((key) => ({ key, label: t(`nav.themes.${key}`) })))

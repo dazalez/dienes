@@ -30,6 +30,7 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/proxy.rs` | HTTP `CONNECT` client and proxy health |
 | `src/server.rs` | UDP/TCP front end |
 | `src/config.rs` | TOML configuration |
+| `src/reload.rs` | Configuration file: watched for changes, written by the admin UI, outcome of the last reload |
 | `src/metrics.rs` | Process-wide counters and their Prometheus rendering |
 | `src/admin.rs` | HTTP listener: `/metrics`, `/healthz`, `/readyz` and, when enabled, the web UI |
 | `src/events.rs` | Fixed-size query events, queued without waiting for the admin UI |
