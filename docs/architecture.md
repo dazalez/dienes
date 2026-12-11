@@ -116,19 +116,21 @@ Status: ✅ implemented · ⏳ pending.
 - Bootstrap IPs in the configuration: no DNS is needed to reach the resolvers.
 - Replaces the upstream EDNS record (often padded over DoH) with a clean one.
 
-### [4] Hybrid detector ⏳
-- **4a Candidate ranges**: IPv4 prefixes of the affected CDNs (initially Cloudflare's published ranges; extensible via
-  configuration). IPs outside these ranges pass straight through at no cost.
-- **4b Block feed**: background task refreshing, every few minutes, a public list of blocked IPs and whether a block is
-  currently active. **Pending:** choose a source and format.
-- **4c Probe**: TCP connection to `IP:443` from the ISP connection with a configurable budget (~150 ms). Connects → OK;
-  timeout/RST → blocked. Singleflight per IP and a concurrency limit.
-  **Control through the proxy** (asynchronous): the same attempt via `CONNECT` through the proxy, to tell «blocked»
-  from «down».
-- **4d Decision cache**: IP → {ok | blocked}, TTL of minutes (blocks start and end with each event). Re-probed ahead of
-  expiry.
+### [4] Hybrid detector
+- **4a Candidate ranges** ✅: IPv4 prefixes of the affected CDNs (Cloudflare's published ranges by default;
+  configurable). IPs outside these ranges pass straight through at no cost.
+- **4b Block feed** ⏳: background task refreshing, every few minutes, a public list of blocked IPs and whether a block
+  is currently active. **Pending:** choose a source and format.
+- **4c Probe** ✅: TCP connection to `IP:443` from the ISP connection. The query waits at most `probe_budget_ms`
+  (150 ms); past it the IP counts as blocked for that answer while the probe goes on up to `probe_timeout_ms` (2 s)
+  and stores the definitive verdict. Connects → reachable; timeout/RST/error → blocked. Singleflight per IP and a
+  concurrency limit.
+  **Control through the proxy** ⏳ (asynchronous): the same attempt via `CONNECT` through the proxy, to tell
+  «blocked» from «down».
+- **4d Verdict cache** ✅: IP → {reachable | blocked} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min; blocks
+  start and end with each event). Re-probed in the background after 80 % of its lifetime.
 
-### [5] Policy engine ⏳
+### [5] Policy engine ✅
 For each IP in an A response:
 
 | Situation | Action | Added latency |
@@ -136,17 +138,28 @@ For each IP in an A response:
 | Outside candidate ranges | Real IP | 0 |
 | Cached decision | Apply it | 0 |
 | Listed as blocked by the feed | Reroute | 0 |
-| Candidate, unknown, no active block | Real IP + asynchronous probe | 0 |
-| Candidate, unknown, active block | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+| Candidate, unknown | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+
+Until the block feed (4b) exists there is no «active block» signal, so unknown candidates are always probed
+synchronously. With the feed, unknown candidates outside an active block will get the real IP and an asynchronous
+probe instead.
 
 Per response:
-- Some IPs OK → return **only the OK ones** (no proxy).
-- All blocked → return `redirect_ip` with a 60 s TTL and record the domain in the route table [6].
-- Rerouted domains: **AAAA → NODATA**; **HTTPS/SVCB (type 65) → NODATA** (avoids `ipv4hint`/`ipv6hint` and ECH).
-- Proxy unhealthy → do not reroute (return real IPs). DNS never fails because of the proxy.
+- Any answer holding candidate IPs is cached and served with a TTL of at most `answer_ttl` (60 s), so decisions are
+  revisited soon after a block starts or ends.
+- Some IPs OK → return **only the OK ones** (no proxy). Names are rewritten uncompressed so that dropping records never
+  breaks compression pointers; responses with record types that could hold other compressed names are left as they
+  are.
+- All blocked → return `redirect_ip` and record the domain in the route table [6].
+- Rerouted domains: **AAAA → NODATA**; **HTTPS/SVCB (types 65/64) → NODATA** (avoids `ipv4hint`/`ipv6hint` and ECH).
+  These queries are resolved together with the A record of the same name and follow its decision, so the order in
+  which a browser sends them does not matter.
+- Rerouting is disabled while `redirect_ip` is unset: no probes, answers pass untouched.
+- ⏳ Proxy unhealthy → do not reroute (return real IPs). DNS never fails because of the proxy.
 
-### [6] Route table ⏳
-- `domain → real IPs`, in memory, valid for the TTL of the rerouted answer.
+### [6] Route table ✅
+- `domain → real IPs`, in memory, kept for `route_ttl_secs` (10 min) after the last rerouted answer, since clients and
+  any DNS in front may keep the answer cached for a while.
 - It is both the **allow list** of the forwarder and the connection **target**: the forwarder never re-resolves the
   domain and never acts as an open proxy.
 
@@ -190,7 +203,7 @@ the file.
 |---|---|
 | Cache hit | Tens of microseconds (measured: ~35–50 µs including the local UDP round trip) |
 | Miss, non-candidate or already decided IP | RTT to the DoH resolver over an open connection (measured: ~4–7 ms) |
-| Miss, unknown candidate during an active block | + probe RTT, or + the budget if blocked (once per IP and TTL) |
+| Miss, unknown candidate | + probe RTT, or + the budget if blocked (once per IP and TTL; measured: ~170 ms for a first rerouted answer) |
 | Rerouted connection | + `CONNECT` (negligible on a LAN) + VPN RTT |
 
 To reduce the last item: a WireGuard VPN and a nearby exit server.

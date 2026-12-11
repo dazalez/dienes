@@ -8,6 +8,7 @@ use moka::Expiry;
 use moka::sync::Cache;
 
 use crate::config::CacheConfig;
+use crate::policy::Applied;
 use crate::wire::{self, Query, RCODE_NOERROR, RCODE_NXDOMAIN, Section, TYPE_OPT, TYPE_SOA};
 
 pub type Key = Box<[u8]>;
@@ -21,21 +22,29 @@ pub struct Entry {
     stored_at: Instant,
     /// Cache lifetime (0 = not cacheable).
     ttl: Duration,
+    applied: Applied,
 }
 
 impl Entry {
-    pub fn build(key: &[u8], raw: &[u8], cfg: &CacheConfig, now: Instant) -> Option<Self> {
+    pub fn build(
+        key: &[u8],
+        raw: &[u8],
+        cfg: &CacheConfig,
+        now: Instant,
+        applied: Applied,
+    ) -> Option<Self> {
         let msg = wire::normalize_edns(raw).unwrap_or_else(|| raw.to_vec());
         let info = wire::parse_response(&msg)?;
         if !wire::question_matches(&msg, &info, key) {
             return None;
         }
-        let ttl = cache_ttl(&msg, &info, cfg);
+        let cap = applied.ttl_cap.unwrap_or(u32::MAX);
+        let ttl = cache_ttl(&msg, &info, cfg).min(cap);
         let ttls = info
             .records
             .iter()
             .filter(|r| r.rtype != TYPE_OPT)
-            .map(|r| (r.ttl_offset, r.ttl))
+            .map(|r| (r.ttl_offset, r.ttl.min(cap)))
             .collect();
         Some(Self {
             wire: msg.into_boxed_slice(),
@@ -43,6 +52,7 @@ impl Entry {
             ttls,
             stored_at: now,
             ttl: Duration::from_secs(ttl.into()),
+            applied,
         })
     }
 
@@ -52,6 +62,10 @@ impl Entry {
 
     pub fn rcode(&self) -> u8 {
         wire::rcode(&self.wire)
+    }
+
+    pub fn applied(&self) -> Applied {
+        self.applied
     }
 
     pub fn render(&self, q: &Query<'_>, now: Instant, stale_ttl: Option<u32>) -> Vec<u8> {
@@ -187,6 +201,10 @@ mod tests {
     use crate::wire::testutil::*;
     use crate::wire::{MAX_KEY_LEN, parse_query, parse_response};
 
+    fn build(key: &[u8], raw: &[u8], cfg: &CacheConfig, now: Instant) -> Option<Entry> {
+        Entry::build(key, raw, cfg, now, Applied::default())
+    }
+
     fn key_of(name: &str) -> Vec<u8> {
         [encode_name(name), vec![0, 1, 0, 1]].concat()
     }
@@ -197,7 +215,7 @@ mod tests {
         let info = parse_response(&raw).unwrap();
         let off = info.records[1].ttl_offset;
         raw[off..off + 4].copy_from_slice(&120u32.to_be_bytes());
-        let e = Entry::build(
+        let e = build(
             &key_of("example.com"),
             &raw,
             &CacheConfig::default(),
@@ -215,17 +233,17 @@ mod tests {
             ..Default::default()
         };
         let raw = a_response("example.com", &[[1, 1, 1, 1]], 5);
-        let e = Entry::build(&key_of("example.com"), &raw, &cfg, Instant::now()).unwrap();
+        let e = build(&key_of("example.com"), &raw, &cfg, Instant::now()).unwrap();
         assert_eq!(e.ttl, Duration::from_secs(30));
         let raw = a_response("example.com", &[[1, 1, 1, 1]], 999_999);
-        let e = Entry::build(&key_of("example.com"), &raw, &cfg, Instant::now()).unwrap();
+        let e = build(&key_of("example.com"), &raw, &cfg, Instant::now()).unwrap();
         assert_eq!(e.ttl, Duration::from_secs(3600));
     }
 
     #[test]
     fn negative_ttl_uses_soa_minimum() {
         let raw = nxdomain_response("nope.example", 900, 60);
-        let e = Entry::build(
+        let e = build(
             &key_of("nope.example"),
             &raw,
             &CacheConfig::default(),
@@ -234,7 +252,7 @@ mod tests {
         .unwrap();
         assert_eq!(e.ttl, Duration::from_secs(60));
         let raw = nxdomain_response("nope.example", 900, 3600);
-        let e = Entry::build(
+        let e = build(
             &key_of("nope.example"),
             &raw,
             &CacheConfig::default(),
@@ -248,7 +266,7 @@ mod tests {
     fn servfail_is_not_cacheable() {
         let mut raw = a_response("example.com", &[], 0);
         raw[3] = (raw[3] & 0xF0) | wire::RCODE_SERVFAIL;
-        let e = Entry::build(
+        let e = build(
             &key_of("example.com"),
             &raw,
             &CacheConfig::default(),
@@ -262,7 +280,7 @@ mod tests {
     fn mismatched_question_is_rejected() {
         let raw = a_response("example.org", &[[1, 1, 1, 1]], 60);
         assert!(
-            Entry::build(
+            build(
                 &key_of("example.com"),
                 &raw,
                 &CacheConfig::default(),
@@ -276,7 +294,7 @@ mod tests {
     fn render_rewrites_id_question_rd_and_ttl() {
         let t0 = Instant::now();
         let raw = a_response("example.com", &[[1, 2, 3, 4]], 300);
-        let e = Entry::build(&key_of("example.com"), &raw, &CacheConfig::default(), t0).unwrap();
+        let e = build(&key_of("example.com"), &raw, &CacheConfig::default(), t0).unwrap();
 
         let mut req = query(0xABCD, "ExAmPlE.com", 1, None);
         req[2] = 0x00; // no RD
@@ -296,6 +314,23 @@ mod tests {
     }
 
     #[test]
+    fn policy_cap_limits_entry_and_record_ttls() {
+        let t0 = Instant::now();
+        let raw = a_response("example.com", &[[1, 2, 3, 4]], 300);
+        let applied = Applied {
+            rerouted: false,
+            ttl_cap: Some(60),
+        };
+        let key = key_of("example.com");
+        let e = Entry::build(&key, &raw, &CacheConfig::default(), t0, applied).unwrap();
+        assert_eq!(e.ttl, Duration::from_secs(60));
+        assert_eq!(e.applied(), applied);
+        let req = query(1, "example.com", 1, None);
+        let out = e.render(&parse_query(&req).unwrap(), t0, None);
+        assert_eq!(parse_response(&out).unwrap().records[0].ttl, 60);
+    }
+
+    #[test]
     fn lookup_states() {
         let cache = DnsCache::new(&CacheConfig::default());
         let t0 = Instant::now();
@@ -303,7 +338,7 @@ mod tests {
         assert!(matches!(cache.get(&key, t0), Lookup::Miss));
 
         let raw = a_response("example.com", &[[1, 2, 3, 4]], 100);
-        let e = Arc::new(Entry::build(&key, &raw, &CacheConfig::default(), t0).unwrap());
+        let e = Arc::new(build(&key, &raw, &CacheConfig::default(), t0).unwrap());
         cache.insert(key.clone().into_boxed_slice(), e);
 
         assert!(matches!(
@@ -331,7 +366,7 @@ mod tests {
         let raw = a_response("example.com", &[[1, 2, 3, 4]], 100);
         cache.insert(
             key.clone().into_boxed_slice(),
-            Arc::new(Entry::build(&key, &raw, &CacheConfig::default(), t0).unwrap()),
+            Arc::new(build(&key, &raw, &CacheConfig::default(), t0).unwrap()),
         );
 
         let req = query(1, "EXAMPLE.com", 1, None);

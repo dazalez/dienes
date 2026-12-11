@@ -3,14 +3,20 @@
 //! Only what is strictly needed is parsed (header, question, record boundaries) so that
 //! cached answers can be served by copying bytes, without decoding the whole message.
 
+use std::net::Ipv4Addr;
 use std::ops::Range;
 
 pub const HEADER_LEN: usize = 12;
 /// Maximum cache key length: name (≤255) + type (2) + class (2).
 pub const MAX_KEY_LEN: usize = 259;
 
+pub const TYPE_A: u16 = 1;
+pub const TYPE_CNAME: u16 = 5;
 pub const TYPE_SOA: u16 = 6;
+pub const TYPE_AAAA: u16 = 28;
 pub const TYPE_OPT: u16 = 41;
+pub const TYPE_SVCB: u16 = 64;
+pub const TYPE_HTTPS: u16 = 65;
 
 pub const RCODE_NOERROR: u8 = 0;
 pub const RCODE_FORMERR: u8 = 1;
@@ -305,6 +311,134 @@ pub fn truncated(resp: &[u8], question: &[u8]) -> Vec<u8> {
     out
 }
 
+pub fn key_qtype(key: &[u8]) -> u16 {
+    be16(key, key.len() - 4)
+}
+
+pub fn key_with_qtype(key: &[u8], qtype: u16) -> Box<[u8]> {
+    let mut out = key.to_vec();
+    let at = out.len() - 4;
+    out[at..at + 2].copy_from_slice(&qtype.to_be_bytes());
+    out.into()
+}
+
+/// Dotted name of a key, without the trailing dot, as it appears in SNI and `Host`.
+pub fn key_name(key: &[u8]) -> String {
+    let mut name = String::with_capacity(key.len());
+    let mut pos = 0;
+    while let Some(&len) = key.get(pos).filter(|&&len| len != 0) {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        let len = len as usize;
+        name.extend(key[pos + 1..pos + 1 + len].iter().map(|&b| char::from(b)));
+        pos += 1 + len;
+    }
+    name
+}
+
+pub fn a_addresses(msg: &[u8], info: &ResponseInfo) -> Vec<Ipv4Addr> {
+    answers(info).filter_map(|r| a_address(msg, r)).collect()
+}
+
+pub fn a_address(msg: &[u8], rec: &RecordInfo) -> Option<Ipv4Addr> {
+    let rdata: [u8; 4] = msg[rec.rdata.clone()].try_into().ok()?;
+    (rec.rtype == TYPE_A).then(|| Ipv4Addr::from(rdata))
+}
+
+fn answers(info: &ResponseInfo) -> impl Iterator<Item = &RecordInfo> {
+    info.records.iter().filter(|r| r.section == Section::Answer)
+}
+
+/// Appends the fully expanded name at `pos`, following compression pointers.
+fn expand_name(msg: &[u8], mut pos: usize, out: &mut Vec<u8>) -> Option<()> {
+    let start = out.len();
+    for _ in 0..128 {
+        let len = *msg.get(pos)? as usize;
+        match len & 0xC0 {
+            0x00 if len == 0 => {
+                out.push(0);
+                return (out.len() - start <= 255).then_some(());
+            }
+            0x00 => {
+                out.extend_from_slice(msg.get(pos..pos + 1 + len)?);
+                pos += 1 + len;
+            }
+            0xC0 => pos = ((len & 0x3F) << 8) | *msg.get(pos + 1)? as usize,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Keeps only the answers accepted by `keep` and drops the other sections. Names are written
+/// uncompressed, because a dropped record may hold the target of a later compression pointer.
+/// Gives up on record types whose data could contain other compressed names.
+pub fn filter_answers(
+    msg: &[u8],
+    info: &ResponseInfo,
+    keep: impl Fn(&RecordInfo) -> bool,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(msg.len() * 2);
+    out.extend_from_slice(&msg[..info.question_end]);
+    let mut kept = 0u16;
+    for rec in answers(info).filter(|r| keep(r)) {
+        expand_name(msg, rec.start, &mut out)?;
+        let fixed = rec.ttl_offset - 4;
+        out.extend_from_slice(&msg[fixed..fixed + 8]);
+        match rec.rtype {
+            TYPE_A | TYPE_AAAA => {
+                out.extend_from_slice(&(rec.rdata.len() as u16).to_be_bytes());
+                out.extend_from_slice(&msg[rec.rdata.clone()]);
+            }
+            TYPE_CNAME => {
+                let len_at = out.len();
+                out.extend_from_slice(&[0, 0]);
+                expand_name(msg, rec.rdata.start, &mut out)?;
+                let len = (out.len() - len_at - 2) as u16;
+                out[len_at..len_at + 2].copy_from_slice(&len.to_be_bytes());
+            }
+            _ => return None,
+        }
+        kept += 1;
+    }
+    out.extend_from_slice(&OPT_RR);
+    set_counts(&mut out, kept, 0, 1);
+    out[3] &= !0x20; // the data was altered, so it can no longer be flagged as authenticated (AD)
+    Some(out)
+}
+
+/// A single A record pointing at `ip`, owned by the question name.
+pub fn redirect_response(msg: &[u8], info: &ResponseInfo, ip: Ipv4Addr, ttl: u32) -> Vec<u8> {
+    let mut out = rewritten_header(msg, info, 1);
+    out.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1]);
+    out.extend_from_slice(&ttl.to_be_bytes());
+    out.extend_from_slice(&[0, 4]);
+    out.extend_from_slice(&ip.octets());
+    out.extend_from_slice(&OPT_RR);
+    out
+}
+
+pub fn nodata_response(msg: &[u8], info: &ResponseInfo) -> Vec<u8> {
+    let mut out = rewritten_header(msg, info, 0);
+    out.extend_from_slice(&OPT_RR);
+    out
+}
+
+fn rewritten_header(msg: &[u8], info: &ResponseInfo, answers: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(info.question_end + 32);
+    out.extend_from_slice(&msg[..info.question_end]);
+    out[3] &= !0x2F; // NOERROR, and no AD bit on synthesized data
+    set_counts(&mut out, answers, 0, 1);
+    out
+}
+
+fn set_counts(msg: &mut [u8], answers: u16, authorities: u16, additionals: u16) {
+    msg[6..8].copy_from_slice(&answers.to_be_bytes());
+    msg[8..10].copy_from_slice(&authorities.to_be_bytes());
+    msg[10..12].copy_from_slice(&additionals.to_be_bytes());
+}
+
 #[cfg(test)]
 pub(crate) mod testutil {
     pub fn query(id: u16, name: &str, qtype: u16, edns: Option<u16>) -> Vec<u8> {
@@ -347,6 +481,27 @@ pub(crate) mod testutil {
         // OPT with an 8-byte padding option (code 12).
         out.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 12, 0, 12, 0, 8]);
         out.extend_from_slice(&[0; 8]);
+        out
+    }
+
+    /// `name` CNAME `target`, then A records owned by `target` (compressed against the CNAME data).
+    pub fn cname_response(name: &str, target: &str, ips: &[[u8; 4]]) -> Vec<u8> {
+        let mut out = vec![0, 0, 0x81, 0xA0, 0, 1];
+        out.extend_from_slice(&(1 + ips.len() as u16).to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&encode_name(name));
+        out.extend_from_slice(&[0, 1, 0, 1]);
+        out.extend_from_slice(&[0xC0, 0x0C, 0, 5, 0, 1, 0, 0, 1, 0x2C]);
+        let target = encode_name(target);
+        out.extend_from_slice(&(target.len() as u16).to_be_bytes());
+        let target_at = out.len() as u16;
+        out.extend_from_slice(&target);
+        for ip in ips {
+            out.extend_from_slice(&(0xC000 | target_at).to_be_bytes());
+            out.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2C, 0, 4]);
+            out.extend_from_slice(ip);
+        }
+        out.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]);
         out
     }
 
@@ -490,6 +645,91 @@ mod tests {
         let tc = truncated(&big, q.question());
         assert_eq!(tc[2] & 0x02, 0x02);
         assert_eq!(&tc[4..12], &[0, 1, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn key_helpers() {
+        let key = [encode_name("www.Example.com"), vec![0, 65, 0, 1]].concat();
+        assert_eq!(key_qtype(&key), TYPE_HTTPS);
+        assert_eq!(key_qtype(&key_with_qtype(&key, TYPE_A)), TYPE_A);
+        assert_eq!(key_name(&key), "www.Example.com");
+        assert_eq!(key_name(&[0, 0, 1, 0, 1]), "");
+    }
+
+    #[test]
+    fn extracts_a_addresses() {
+        let msg = cname_response(
+            "www.example.com",
+            "cdn.example.net",
+            &[[1, 2, 3, 4], [5, 6, 7, 8]],
+        );
+        let info = parse_response(&msg).unwrap();
+        assert_eq!(
+            a_addresses(&msg, &info),
+            [Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)]
+        );
+    }
+
+    #[test]
+    fn filtering_keeps_names_valid() {
+        let msg = cname_response(
+            "www.example.com",
+            "cdn.example.net",
+            &[[1, 2, 3, 4], [5, 6, 7, 8]],
+        );
+        let info = parse_response(&msg).unwrap();
+        let out = filter_answers(&msg, &info, |r| {
+            a_address(&msg, r) != Some(Ipv4Addr::new(1, 2, 3, 4))
+        })
+        .unwrap();
+
+        let out_info = parse_response(&out).unwrap();
+        assert_eq!(a_addresses(&out, &out_info), [Ipv4Addr::new(5, 6, 7, 8)]);
+        assert_eq!(out[3] & 0x20, 0);
+        let cname = &out_info.records[0];
+        let a = &out_info.records[1];
+        let mut target = Vec::new();
+        expand_name(&out, cname.rdata.start, &mut target).unwrap();
+        assert_eq!(target, encode_name("cdn.example.net"));
+        let mut owner = Vec::new();
+        expand_name(&out, a.start, &mut owner).unwrap();
+        assert_eq!(owner, encode_name("cdn.example.net"));
+        assert_eq!(out_info.records[2].rtype, TYPE_OPT);
+    }
+
+    #[test]
+    fn filtering_gives_up_on_unknown_types() {
+        let mut msg = a_response("example.com", &[[1, 2, 3, 4]], 60);
+        let info = parse_response(&msg).unwrap();
+        let at = info.records[0].ttl_offset - 4;
+        msg[at..at + 2].copy_from_slice(&15u16.to_be_bytes()); // MX
+        let info = parse_response(&msg).unwrap();
+        assert!(filter_answers(&msg, &info, |_| true).is_none());
+    }
+
+    #[test]
+    fn expand_name_rejects_pointer_loops() {
+        let mut msg = vec![0u8; 12];
+        msg.extend_from_slice(&[0xC0, 12]);
+        assert!(expand_name(&msg, 12, &mut Vec::new()).is_none());
+    }
+
+    #[test]
+    fn builds_redirect_and_nodata() {
+        let msg = cname_response("www.example.com", "cdn.example.net", &[[1, 2, 3, 4]]);
+        let info = parse_response(&msg).unwrap();
+
+        let redirect = redirect_response(&msg, &info, Ipv4Addr::new(192, 0, 2, 53), 60);
+        let r = parse_response(&redirect).unwrap();
+        assert_eq!(a_addresses(&redirect, &r), [Ipv4Addr::new(192, 0, 2, 53)]);
+        assert_eq!(r.records[0].ttl, 60);
+        assert_eq!(redirect[3] & 0x20, 0);
+
+        let nodata = nodata_response(&msg, &info);
+        let n = parse_response(&nodata).unwrap();
+        assert_eq!(n.rcode, RCODE_NOERROR);
+        assert_eq!(n.records.len(), 1);
+        assert_eq!(n.records[0].rtype, TYPE_OPT);
     }
 
     #[test]

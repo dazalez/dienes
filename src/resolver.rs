@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -5,6 +7,7 @@ use tracing::warn;
 
 use crate::cache::{DnsCache, Entry, Key, Lookup};
 use crate::config::CacheConfig;
+use crate::policy::{self, Applied, Policy};
 use crate::singleflight::SingleFlight;
 use crate::upstream::Upstream;
 use crate::wire::{self, MAX_KEY_LEN, ParseError, Query};
@@ -26,17 +29,19 @@ pub struct Resolver {
     cache: DnsCache,
     upstream: Upstream,
     flights: SingleFlight<Key, Option<Arc<Entry>>>,
+    policy: Option<Policy>,
     stale_ttl: u32,
     stale_refresh_timeout: Duration,
     cache_cfg: CacheConfig,
 }
 
 impl Resolver {
-    pub fn new(upstream: Upstream, cfg: &CacheConfig) -> Self {
+    pub fn new(upstream: Upstream, policy: Option<Policy>, cfg: &CacheConfig) -> Self {
         Self {
             cache: DnsCache::new(cfg),
             upstream,
             flights: SingleFlight::default(),
+            policy,
             stale_ttl: cfg.stale_ttl,
             stale_refresh_timeout: Duration::from_millis(cfg.stale_refresh_timeout_ms),
             cache_cfg: cfg.clone(),
@@ -45,6 +50,10 @@ impl Resolver {
 
     pub fn upstream(&self) -> &Upstream {
         &self.upstream
+    }
+
+    pub fn policy(&self) -> Option<&Policy> {
+        self.policy.as_ref()
     }
 
     pub fn try_fast(self: &Arc<Self>, msg: &[u8], transport: Transport) -> Fast {
@@ -103,28 +112,55 @@ impl Resolver {
     }
 
     async fn fetch(&self, key: Key) -> Option<Arc<Entry>> {
-        self.flights
-            .run(key.clone(), || async {
-                let query = wire::upstream_query(&key);
-                match self.upstream.query(query).await {
-                    Ok(raw) => match Entry::build(&key, &raw, &self.cache_cfg, Instant::now()) {
-                        Some(entry) => {
-                            let entry = Arc::new(entry);
-                            self.cache.insert(key.clone(), entry.clone());
-                            Some(entry)
-                        }
-                        None => {
-                            warn!("upstream response does not match the question");
-                            None
-                        }
-                    },
-                    Err(e) => {
-                        warn!(error = %e, "upstream resolution failed");
-                        None
-                    }
-                }
-            })
-            .await
+        self.flights.run(key.clone(), || self.resolve(&key)).await
+    }
+
+    async fn resolve(&self, key: &Key) -> Option<Arc<Entry>> {
+        let qtype = wire::key_qtype(key);
+        let upstream = self.upstream.query(wire::upstream_query(key));
+        // Derived types need the A decision for the same name; resolve both at once.
+        let (raw, a_applied) = match &self.policy {
+            Some(_) if policy::is_derived_type(qtype) => {
+                let a_key = wire::key_with_qtype(key, wire::TYPE_A);
+                let (raw, a_entry) = tokio::join!(upstream, self.entry_for(a_key));
+                (raw, a_entry.map(|e| e.applied()))
+            }
+            _ => (upstream.await, None),
+        };
+        let raw = raw
+            .inspect_err(|e| warn!(error = %e, "upstream resolution failed"))
+            .ok()?;
+        let matches =
+            wire::parse_response(&raw).is_some_and(|info| wire::question_matches(&raw, &info, key));
+        if !matches {
+            warn!("upstream response does not match the question");
+            return None;
+        }
+
+        let (msg, applied) = match (&self.policy, qtype, a_applied) {
+            (Some(p), wire::TYPE_A, _) => p.apply_a(&wire::key_name(key), raw).await,
+            (Some(p), _, Some(a)) => p.apply_derived(raw, a),
+            _ => (raw, Applied::default()),
+        };
+        let entry = Arc::new(Entry::build(
+            key,
+            &msg,
+            &self.cache_cfg,
+            Instant::now(),
+            applied,
+        )?);
+        self.cache.insert(key.clone(), entry.clone());
+        Some(entry)
+    }
+
+    /// Boxed because resolving a derived type resolves the A record through this same path.
+    fn entry_for(&self, key: Key) -> Pin<Box<dyn Future<Output = Option<Arc<Entry>>> + Send + '_>> {
+        Box::pin(async move {
+            match self.cache.get(&key, Instant::now()) {
+                Lookup::Fresh { entry, .. } => Some(entry),
+                _ => self.fetch(key).await,
+            }
+        })
     }
 
     fn spawn_refresh(self: &Arc<Self>, key: &[u8]) {
@@ -165,6 +201,7 @@ mod tests {
         let cfg = Config::default();
         Arc::new(Resolver::new(
             Upstream::new(&cfg.upstream).unwrap(),
+            None,
             &cfg.cache,
         ))
     }
@@ -172,7 +209,8 @@ mod tests {
     fn seed(r: &Resolver, name: &str, ips: &[[u8; 4]]) {
         let key = [encode_name(name), vec![0, 1, 0, 1]].concat();
         let raw = a_response(name, ips, 300);
-        let entry = Entry::build(&key, &raw, &r.cache_cfg, Instant::now()).unwrap();
+        let entry =
+            Entry::build(&key, &raw, &r.cache_cfg, Instant::now(), Applied::default()).unwrap();
         r.cache.insert(key.into_boxed_slice(), Arc::new(entry));
     }
 

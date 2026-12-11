@@ -3,8 +3,9 @@
 A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
 (a VPN, a VPS…), without touching your router or configuring each device.
 
-> **Status:** work in progress. Today dienes works as a **caching DoH resolver** (Cloudflare and Quad9 raced in
-> parallel). Block detection and the forwarder are designed but not implemented yet. See the [roadmap](#roadmap).
+> **Status:** work in progress. dienes resolves over DoH with caching, detects blocked IPs and rewrites answers
+> accordingly, but the forwarder that carries rerouted traffic is not implemented yet: **do not set `redirect_ip`
+> on a real network until it is**. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -70,6 +71,7 @@ default value:
 | `[server]` | Listen address, UDP readers, TCP idle timeout |
 | `[upstream]` | DoH resolvers (URL + bootstrap IPs) and timeouts |
 | `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
+| `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default), probing and TTLs |
 
 ## Using it with AdGuard Home / Pi-hole
 
@@ -80,9 +82,9 @@ and any forced minimum TTL: otherwise your DNS could bypass dienes or serve outd
 ## Roadmap
 
 - [x] DNS with raced DoH upstreams, caching (negative TTL, prefetch, serve-stale) and coalescing of identical queries
-- [ ] Block detector (candidate ranges, feed, probing) and response policy
+- [x] Block detector (candidate ranges, probing, verdict cache) and response policy
 - [ ] SNI/Host forwarder through an HTTP `CONNECT` proxy
-- [ ] Block feed and control checks through the proxy
+- [ ] Block feed, control checks through the proxy and proxy health
 - [ ] Prometheus metrics, health endpoints, container image and deployment examples
 
 ## Development

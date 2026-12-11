@@ -1,0 +1,95 @@
+use std::net::Ipv4Addr;
+
+use anyhow::{Context, Result, bail};
+
+/// Set of IPv4 prefixes, stored as sorted, merged inclusive intervals for binary search.
+#[derive(Debug, Default)]
+pub struct Ranges {
+    intervals: Vec<(u32, u32)>,
+}
+
+impl Ranges {
+    pub fn parse<S: AsRef<str>>(cidrs: &[S]) -> Result<Self> {
+        let mut intervals = cidrs
+            .iter()
+            .map(|c| {
+                parse_cidr(c.as_ref()).with_context(|| format!("invalid range {:?}", c.as_ref()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        intervals.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(intervals.len());
+        for (start, end) in intervals {
+            match merged.last_mut() {
+                Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        Ok(Self { intervals: merged })
+    }
+
+    pub fn contains(&self, ip: Ipv4Addr) -> bool {
+        let ip = u32::from(ip);
+        let idx = self.intervals.partition_point(|&(start, _)| start <= ip);
+        idx > 0 && self.intervals[idx - 1].1 >= ip
+    }
+}
+
+fn parse_cidr(cidr: &str) -> Result<(u32, u32)> {
+    let (addr, prefix) = cidr.split_once('/').unwrap_or((cidr, "32"));
+    let addr: Ipv4Addr = addr.trim().parse()?;
+    let prefix: u32 = prefix.trim().parse()?;
+    if prefix > 32 {
+        bail!("prefix longer than 32");
+    }
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
+    let start = u32::from(addr) & mask;
+    Ok((start, start | !mask))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> Ipv4Addr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn contains_checks_boundaries() {
+        let r = Ranges::parse(&["104.16.0.0/13", "10.0.0.1"]).unwrap();
+        assert!(r.contains(ip("104.16.0.0")));
+        assert!(r.contains(ip("104.23.255.255")));
+        assert!(!r.contains(ip("104.24.0.0")));
+        assert!(!r.contains(ip("104.15.255.255")));
+        assert!(r.contains(ip("10.0.0.1")));
+        assert!(!r.contains(ip("10.0.0.2")));
+    }
+
+    #[test]
+    fn overlapping_and_adjacent_ranges_are_merged() {
+        let r =
+            Ranges::parse(&["10.0.0.0/24", "10.0.1.0/24", "10.0.0.128/25", "0.0.0.0/0"]).unwrap();
+        assert_eq!(r.intervals, [(0, u32::MAX)]);
+        let r = Ranges::parse(&["10.0.0.0/24", "10.0.1.0/24"]).unwrap();
+        assert_eq!(r.intervals.len(), 1);
+    }
+
+    #[test]
+    fn host_bits_are_ignored() {
+        let r = Ranges::parse(&["192.0.2.77/24"]).unwrap();
+        assert!(r.contains(ip("192.0.2.0")));
+        assert!(r.contains(ip("192.0.2.255")));
+    }
+
+    #[test]
+    fn invalid_ranges_are_rejected() {
+        assert!(Ranges::parse(&["10.0.0.0/33"]).is_err());
+        assert!(Ranges::parse(&["10.0.0/8"]).is_err());
+        assert!(Ranges::parse(&["::1/128"]).is_err());
+    }
+
+    #[test]
+    fn empty_set_contains_nothing() {
+        assert!(!Ranges::parse::<&str>(&[]).unwrap().contains(ip("1.2.3.4")));
+    }
+}

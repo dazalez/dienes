@@ -18,7 +18,11 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `src/cache.rs` | Response cache (ready-to-send messages, TTL rewriting, prefetch, serve-stale) |
 | `src/upstream.rs` | DoH client racing several resolvers |
 | `src/singleflight.rs` | Coalescing of identical concurrent work |
-| `src/resolver.rs` | Fast path (sync) and slow path (upstream) |
+| `src/resolver.rs` | Fast path (sync) and slow path (upstream + policy) |
+| `src/policy.rs` | Rewrites answers from probe verdicts: keep, filter or reroute |
+| `src/detector.rs` | Candidate check, TCP probes with a budget, verdict cache |
+| `src/ranges.rs` | IPv4 prefix set |
+| `src/routes.rs` | Rerouted domains and their real IPs |
 | `src/server.rs` | UDP/TCP front end |
 | `src/config.rs` | TOML configuration |
 | `tests/e2e.rs` | End-to-end tests against the real server |

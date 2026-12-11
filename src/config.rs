@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -10,6 +10,7 @@ pub struct Config {
     pub server: ServerConfig,
     pub upstream: UpstreamConfig,
     pub cache: CacheConfig,
+    pub reroute: RerouteConfig,
 }
 
 impl Config {
@@ -129,6 +130,66 @@ impl Default for CacheConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RerouteConfig {
+    /// Address answered for rerouted domains, where the forwarder listens. Rerouting is disabled
+    /// while unset.
+    pub redirect_ip: Option<Ipv4Addr>,
+    /// TTL (s) of rerouted answers, and cap for any answer holding candidate IPs, so that
+    /// decisions are revisited soon after a block starts or ends.
+    pub answer_ttl: u32,
+    /// Time (s) a rerouted domain stays routable after its last rerouted answer.
+    pub route_ttl_secs: u64,
+    /// IPv4 prefixes that may be blocked (CIDR). IPs outside them are never probed.
+    pub candidate_ranges: Vec<String>,
+    pub probe_port: u16,
+    /// Time (ms) a query waits for a probe; past it the IP is treated as blocked while a
+    /// background probe with `probe_timeout_ms` settles the decision.
+    pub probe_budget_ms: u64,
+    pub probe_timeout_ms: u64,
+    /// How long (s) a probe verdict is reused.
+    pub reachable_ttl_secs: u64,
+    pub blocked_ttl_secs: u64,
+    pub max_concurrent_probes: usize,
+}
+
+/// Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4/).
+const CLOUDFLARE_V4: &[&str] = &[
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+];
+
+impl Default for RerouteConfig {
+    fn default() -> Self {
+        Self {
+            redirect_ip: None,
+            answer_ttl: 60,
+            route_ttl_secs: 600,
+            candidate_ranges: CLOUDFLARE_V4.iter().map(|r| r.to_string()).collect(),
+            probe_port: 443,
+            probe_budget_ms: 150,
+            probe_timeout_ms: 2_000,
+            reachable_ttl_secs: 300,
+            blocked_ttl_secs: 300,
+            max_concurrent_probes: 64,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +207,26 @@ mod tests {
         assert_eq!(cfg.server.listen.port(), 5353);
         assert_eq!(cfg.server.udp_workers, 4);
         assert_eq!(cfg.cache.stale_ttl, 30);
+        assert!(cfg.reroute.redirect_ip.is_none());
+    }
+
+    #[test]
+    fn reroute_section_parses() {
+        let cfg: Config = toml::from_str(
+            "[reroute]\nredirect_ip = \"192.0.2.53\"\ncandidate_ranges = [\"198.51.100.0/24\"]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.reroute.redirect_ip, Some(Ipv4Addr::new(192, 0, 2, 53)));
+        assert_eq!(cfg.reroute.candidate_ranges, ["198.51.100.0/24"]);
+        assert_eq!(cfg.reroute.answer_ttl, 60);
+    }
+
+    #[test]
+    fn example_file_matches_the_defaults() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
+        let example = Config::load(Some(&path)).unwrap();
+        let defaults = Config::default();
+        assert_eq!(format!("{example:?}"), format!("{defaults:?}"));
     }
 
     #[test]

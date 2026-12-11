@@ -30,3 +30,34 @@ stale_ttl = 30
 stale_refresh_timeout_ms = 1500
 prefetch_threshold = 0.1
 prefetch_min_ttl = 10
+
+[reroute]
+# Address answered for rerouted domains: the LAN IP where dienes' forwarder listens on 80/443.
+# Rerouting (probing included) is disabled while unset.
+# redirect_ip = "192.0.2.53"
+answer_ttl = 60
+route_ttl_secs = 600
+# Defaults to Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4/).
+candidate_ranges = [
+  "173.245.48.0/20",
+  "103.21.244.0/22",
+  "103.22.200.0/22",
+  "103.31.4.0/22",
+  "141.101.64.0/18",
+  "108.162.192.0/18",
+  "190.93.240.0/20",
+  "188.114.96.0/20",
+  "197.234.240.0/22",
+  "198.41.128.0/17",
+  "162.158.0.0/15",
+  "104.16.0.0/13",
+  "104.24.0.0/14",
+  "172.64.0.0/13",
+  "131.0.72.0/22",
+]
+probe_port = 443
+probe_budget_ms = 150
+probe_timeout_ms = 2000
+reachable_ttl_secs = 300
+blocked_ttl_secs = 300
+max_concurrent_probes = 64

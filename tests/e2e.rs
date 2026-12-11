@@ -1,6 +1,6 @@
 //! Tests marked `#[ignore]` need Internet access: `cargo test -- --ignored`.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use dienes::config::Config;
@@ -9,7 +9,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
 async fn start(warm: bool) -> (SocketAddr, SocketAddr) {
-    let mut cfg = Config::default();
+    start_with(Config::default(), warm).await
+}
+
+async fn start_with(mut cfg: Config, warm: bool) -> (SocketAddr, SocketAddr) {
     cfg.server.listen = "127.0.0.1:0".parse().unwrap();
     let server = dienes::bind(&cfg).await.unwrap();
     if warm {
@@ -65,6 +68,28 @@ async fn tcp(addr: SocketAddr, msgs: &[Vec<u8>]) -> Vec<Vec<u8>> {
 
 fn answers(resp: &[u8]) -> usize {
     u16::from_be_bytes([resp[6], resp[7]]) as usize
+}
+
+fn a_answers(resp: &[u8]) -> (Vec<Ipv4Addr>, Vec<u32>) {
+    let info = wire::parse_response(resp).unwrap();
+    let ttls = info
+        .records
+        .iter()
+        .filter(|r| r.rtype == wire::TYPE_A)
+        .map(|r| r.ttl)
+        .collect();
+    (wire::a_addresses(resp, &info), ttls)
+}
+
+const REDIRECT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
+
+/// Every IP is a candidate; `probe_port` decides whether they look reachable or blocked.
+fn reroute_config(probe_port: u16) -> Config {
+    let mut cfg = Config::default();
+    cfg.reroute.redirect_ip = Some(REDIRECT);
+    cfg.reroute.candidate_ranges = vec!["0.0.0.0/0".into()];
+    cfg.reroute.probe_port = probe_port;
+    cfg
 }
 
 #[tokio::test]
@@ -144,4 +169,38 @@ async fn concurrent_misses_are_coalesced_and_answered() {
         assert_eq!(u16::from_be_bytes([resp[0], resp[1]]), i as u16);
         assert_eq!(wire::rcode(&resp), wire::RCODE_NOERROR);
     }
+}
+
+#[tokio::test]
+#[ignore = "needs Internet access"]
+async fn blocked_domain_is_rerouted() {
+    // Port 1 is closed or filtered on real servers, so every probe fails.
+    let (udp_addr, _) = start_with(reroute_config(1), true).await;
+
+    let t = Instant::now();
+    let resp = udp(udp_addr, &query(1, "example.com", wire::TYPE_A)).await;
+    println!("rerouted A (probe budget included): {:?}", t.elapsed());
+    let (ips, ttls) = a_answers(&resp);
+    assert_eq!(ips, [REDIRECT]);
+    assert!(ttls.iter().all(|&t| t <= 60));
+
+    for qtype in [wire::TYPE_AAAA, wire::TYPE_HTTPS] {
+        let resp = udp(udp_addr, &query(2, "example.com", qtype)).await;
+        assert_eq!(wire::rcode(&resp), wire::RCODE_NOERROR);
+        assert_eq!(answers(&resp), 0, "qtype {qtype} must be NODATA");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Internet access"]
+async fn reachable_domain_keeps_real_ips_with_short_ttl() {
+    let (udp_addr, _) = start_with(reroute_config(443), true).await;
+    let resp = udp(udp_addr, &query(1, "example.com", wire::TYPE_A)).await;
+    let (ips, ttls) = a_answers(&resp);
+    assert!(!ips.is_empty());
+    assert!(!ips.contains(&REDIRECT));
+    assert!(ttls.iter().all(|&t| t <= 60));
+
+    let resp = udp(udp_addr, &query(2, "example.com", wire::TYPE_AAAA)).await;
+    assert!(answers(&resp) > 0);
 }
