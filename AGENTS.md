@@ -100,6 +100,8 @@ Run `cargo test -- --ignored` when touching resolution, caching, upstreams or th
 ### Git
 - The main branch is `main`.
 - Commit messages start with a lowercase verb (`add …`, `fix …`, `update …`).
+- A version bump changes `version` in `Cargo.toml` and `Cargo.lock` and the image tag in `deploy/kubernetes.yaml`, in
+  one commit (`bump version to X.Y.Z`).
 
 ### Documentation
 - When a component changes status or behaviour, update its section and status marker (✅/⏳) in

@@ -83,7 +83,7 @@ spec:
             value: "0"
       containers:
         - name: dienes
-          image: registry.example.com/dienes:0.1.0
+          image: registry.example.com/dienes:0.4.0
           # envFrom:
           #   - secretRef:
           #       name: dienes-proxy
