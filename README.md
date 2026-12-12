@@ -1,7 +1,26 @@
-# dienes
+<p align="center">
+  <img src="docs/logo.svg" alt="dienes" width="128">
+</p>
 
-A DNS server for your network that detects IPs **blocked by your ISP** and routes only that traffic through a proxy
-(a VPN, a VPS…), without touching your router or configuring each device.
+<h1 align="center">dienes</h1>
+
+<p align="center">
+  <b>A DNS server for your network that detects IPs blocked by your ISP and routes only that traffic through a proxy
+  (a VPN, a VPS…), without touching your router or configuring each device.</b>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-12807a" alt="License: MIT"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.89%2B-12807a?logo=rust&logoColor=white" alt="Rust 1.89+"></a>
+  <a href="#roadmap"><img src="https://img.shields.io/badge/Status-early_but_functional-e0a100" alt="Status: early but functional"></a>
+</p>
+
+<p align="center">
+  <a href="#how-it-works"><img src="https://img.shields.io/badge/Upstream-DNS_over_HTTPS-12807a" alt="Upstream: DNS over HTTPS"></a>
+  <a href="#monitoring"><img src="https://img.shields.io/badge/Metrics-Prometheus-12807a?logo=prometheus&logoColor=white" alt="Metrics: Prometheus"></a>
+  <a href="Dockerfile"><img src="https://img.shields.io/badge/Docker-ready-12807a?logo=docker&logoColor=white" alt="Docker"></a>
+  <a href="deploy/kubernetes.yaml"><img src="https://img.shields.io/badge/Kubernetes-ready-12807a?logo=kubernetes&logoColor=white" alt="Kubernetes"></a>
+</p>
 
 > **Status:** early but functional. Resolution, block detection (probes, configured domains and optional public
 > feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics, a web administration UI
