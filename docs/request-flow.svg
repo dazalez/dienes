@@ -1,0 +1,206 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="810" viewBox="0 0 980 810" role="img" aria-labelledby="title desc">
+<title id="title">How a DNS query moves through dienes</title>
+<desc id="desc">Fast path, slow path, the rerouting policy for A answers, and a rerouted connection.</desc>
+<style><![CDATA[
+svg { --bg:#f8fafc; --grid:#e2e8f0; --text:#0f172a; --text-muted:#64748b; --text-dim:#94a3b8;
+  --lane-fill:rgba(248,250,252,0.65); --lane-stroke:#cbd5e1; --arrow:#94a3b8; --arrow-emphasis:#059669; --mask:#ffffff;
+  --frontend-fill:rgba(34,211,238,0.15); --frontend-stroke:#0891b2;
+  --backend-fill:rgba(52,211,153,0.18); --backend-stroke:#059669;
+  --database-fill:rgba(167,139,250,0.2); --database-stroke:#7c3aed;
+  --cloud-fill:rgba(251,191,36,0.18); --cloud-stroke:#d97706;
+  --security-fill:rgba(251,113,133,0.15); --security-stroke:#e11d48;
+  --external-fill:rgba(148,163,184,0.18); --external-stroke:#64748b; }
+@media (prefers-color-scheme: dark) {
+  svg { --bg:#020617; --grid:#1e293b; --text:#ffffff; --text-muted:#94a3b8; --text-dim:#475569;
+    --lane-fill:rgba(15,23,42,0.22); --lane-stroke:#334155; --arrow:#64748b; --arrow-emphasis:#34d399; --mask:#0f172a;
+    --frontend-fill:rgba(8,51,68,0.4); --frontend-stroke:#22d3ee;
+    --backend-fill:rgba(6,78,59,0.4); --backend-stroke:#34d399;
+    --database-fill:rgba(76,29,149,0.4); --database-stroke:#a78bfa;
+    --cloud-fill:rgba(120,53,15,0.3); --cloud-stroke:#fbbf24;
+    --security-fill:rgba(136,19,55,0.4); --security-stroke:#fb7185;
+    --external-fill:rgba(30,41,59,0.5); --external-stroke:#94a3b8; }
+}
+svg, text { font-family: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace; }
+.t-primary { fill: var(--text); } .t-muted { fill: var(--text-muted); } .t-dim { fill: var(--text-dim); }
+.c-grid { stroke: var(--grid); fill: none; } .c-mask { fill: var(--mask); stroke: none; }
+.c-lane { fill: var(--lane-fill); stroke: var(--lane-stroke); stroke-dasharray: 6,6; }
+.a-default { stroke: var(--arrow); fill: none; } .a-emphasis { stroke: var(--arrow-emphasis); fill: none; }
+.a-dashed { stroke: var(--frontend-stroke); fill: none; stroke-dasharray: 4,4; }
+.m-default { fill: var(--arrow); } .m-emphasis { fill: var(--arrow-emphasis); } .m-dashed { fill: var(--frontend-stroke); }
+.sigil { fill: none; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; opacity: 0.76; }
+.c-frontend { fill: var(--frontend-fill); stroke: var(--frontend-stroke); } .t-frontend { fill: var(--frontend-stroke); } .s-frontend { stroke: var(--frontend-stroke); }
+.c-backend { fill: var(--backend-fill); stroke: var(--backend-stroke); } .t-backend { fill: var(--backend-stroke); } .s-backend { stroke: var(--backend-stroke); }
+.c-database { fill: var(--database-fill); stroke: var(--database-stroke); } .t-database { fill: var(--database-stroke); } .s-database { stroke: var(--database-stroke); }
+.c-cloud { fill: var(--cloud-fill); stroke: var(--cloud-stroke); } .t-cloud { fill: var(--cloud-stroke); } .s-cloud { stroke: var(--cloud-stroke); }
+.c-security { fill: var(--security-fill); stroke: var(--security-stroke); } .t-security { fill: var(--security-stroke); } .s-security { stroke: var(--security-stroke); }
+.c-external { fill: var(--external-fill); stroke: var(--external-stroke); } .t-external { fill: var(--external-stroke); } .s-external { stroke: var(--external-stroke); }
+]]></style>
+<defs>
+<marker id="arrow-default" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" class="m-default"/></marker>
+<marker id="arrow-emphasis" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" class="m-emphasis"/></marker>
+<marker id="arrow-dashed" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" class="m-dashed"/></marker>
+<pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" class="c-grid" stroke-width="0.5"/></pattern>
+</defs>
+<rect x="0" y="0" width="980" height="810" rx="16" fill="var(--bg)"/>
+<rect x="0" y="0" width="980" height="810" rx="16" fill="url(#grid)"/>
+<text x="40" y="40" class="t-primary" font-size="13" font-weight="650">How a DNS query moves through dienes</text>
+<rect x="40" y="64" width="900" height="110" rx="10" class="c-lane" stroke-width="1"/>
+<rect x="40" y="194" width="900" height="110" rx="10" class="c-lane" stroke-width="1"/>
+<rect x="40" y="324" width="900" height="250" rx="10" class="c-lane" stroke-width="1"/>
+<rect x="40" y="594" width="900" height="110" rx="10" class="c-lane" stroke-width="1"/>
+<g><title>Client</title>
+<rect x="60" y="98" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="60" y="98" width="140" height="60" rx="6" class="c-external" stroke-width="1.5"/>
+<g class="sigil s-external" transform="translate(66 104) scale(0.6875)"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11"/></g>
+<text x="130.0" y="117.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Client</text>
+<text x="130.0" y="132.0" class="t-muted" font-size="7.5" text-anchor="middle">browser, OS or</text>
+<text x="130.0" y="147.0" class="t-external" font-size="7" text-anchor="middle">a DNS server in front</text>
+</g>
+<g><title>UDP/TCP :53</title>
+<rect x="240" y="98" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="240" y="98" width="140" height="60" rx="6" class="c-frontend" stroke-width="1.5"/>
+<g class="sigil s-frontend" transform="translate(246 104) scale(0.6875)"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6.5h12"/></g>
+<text x="310.0" y="117.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">UDP/TCP :53</text>
+<text x="310.0" y="132.0" class="t-muted" font-size="7.5" text-anchor="middle">parse the query</text>
+<text x="310.0" y="147.0" class="t-frontend" font-size="7" text-anchor="middle">malformed: FORMERR</text>
+</g>
+<g><title>Cache lookup</title>
+<rect x="420" y="98" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="420" y="98" width="140" height="60" rx="6" class="c-security" stroke-width="1.5"/>
+<g class="sigil s-security" transform="translate(426 104) scale(0.6875)"><path d="M8 2 14 8 8 14 2 8Z"/><path d="M8 6v2.5M8 10.6v.1"/></g>
+<text x="490.0" y="117.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Cache lookup</text>
+<text x="490.0" y="132.0" class="t-muted" font-size="7.5" text-anchor="middle">fresh, stale or miss</text>
+<text x="490.0" y="147.0" class="t-security" font-size="7" text-anchor="middle">sync: no await, no lock</text>
+</g>
+<g><title>Response</title>
+<rect x="600" y="98" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="600" y="98" width="140" height="60" rx="6" class="c-backend" stroke-width="1.5"/>
+<g class="sigil s-backend" transform="translate(606 104) scale(0.6875)"><path d="M6 3 3 8l3 5M10 3l3 5-3 5"/></g>
+<text x="670.0" y="117.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Response</text>
+<text x="670.0" y="132.0" class="t-muted" font-size="7.5" text-anchor="middle">TTL rewritten</text>
+<text x="670.0" y="147.0" class="t-backend" font-size="7" text-anchor="middle">truncated if &gt; UDP size</text>
+</g>
+<g><title>Upstream</title>
+<rect x="420" y="228" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="420" y="228" width="140" height="60" rx="6" class="c-cloud" stroke-width="1.5"/>
+<g class="sigil s-cloud" transform="translate(426 234) scale(0.6875)"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.6 1.2 2.4 2.4 0 0 0 .2 4.8Z"/></g>
+<text x="490.0" y="247.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Upstream</text>
+<text x="490.0" y="262.0" class="t-muted" font-size="7.5" text-anchor="middle">one query per question</text>
+<text x="490.0" y="277.0" class="t-cloud" font-size="7" text-anchor="middle">fails: stale or SERVFAIL</text>
+</g>
+<g><title>Store in cache</title>
+<rect x="600" y="228" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="600" y="228" width="140" height="60" rx="6" class="c-database" stroke-width="1.5"/>
+<g class="sigil s-database" transform="translate(606 234) scale(0.6875)"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></g>
+<text x="670.0" y="247.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Store in cache</text>
+<text x="670.0" y="262.0" class="t-muted" font-size="7.5" text-anchor="middle">with the decision</text>
+<text x="670.0" y="277.0" class="t-database" font-size="7" text-anchor="middle">AAAA, HTTPS, SVCB follow A</text>
+</g>
+<g><title>Domain feed?</title>
+<rect x="420" y="364" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="420" y="364" width="140" height="60" rx="6" class="c-security" stroke-width="1.5"/>
+<g class="sigil s-security" transform="translate(426 370) scale(0.6875)"><path d="M8 2 14 8 8 14 2 8Z"/><path d="M8 6v2.5M8 10.6v.1"/></g>
+<text x="490.0" y="390.5" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Domain feed?</text>
+<text x="490.0" y="405.5" class="t-muted" font-size="7.5" text-anchor="middle">name or CNAME listed</text>
+</g>
+<g><title>Candidates?</title>
+<rect x="240" y="364" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="240" y="364" width="140" height="60" rx="6" class="c-security" stroke-width="1.5"/>
+<g class="sigil s-security" transform="translate(246 370) scale(0.6875)"><path d="M8 2 14 8 8 14 2 8Z"/><path d="M8 6v2.5M8 10.6v.1"/></g>
+<text x="310.0" y="383.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Candidates?</text>
+<text x="310.0" y="398.0" class="t-muted" font-size="7.5" text-anchor="middle">ranges, IP feed</text>
+<text x="310.0" y="413.0" class="t-security" font-size="7" text-anchor="middle">or a name in domains</text>
+</g>
+<g><title>Verdict per IP</title>
+<rect x="240" y="474" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="240" y="474" width="140" height="60" rx="6" class="c-database" stroke-width="1.5"/>
+<g class="sigil s-database" transform="translate(246 480) scale(0.6875)"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></g>
+<text x="310.0" y="493.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Verdict per IP</text>
+<text x="310.0" y="508.0" class="t-muted" font-size="7.5" text-anchor="middle">IP feed, cache or probe</text>
+<text x="310.0" y="523.0" class="t-database" font-size="7" text-anchor="middle">probe budget 150 ms</text>
+</g>
+<g><title>Blocked IPs?</title>
+<rect x="420" y="474" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="420" y="474" width="140" height="60" rx="6" class="c-security" stroke-width="1.5"/>
+<g class="sigil s-security" transform="translate(426 480) scale(0.6875)"><path d="M8 2 14 8 8 14 2 8Z"/><path d="M8 6v2.5M8 10.6v.1"/></g>
+<text x="490.0" y="493.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Blocked IPs?</text>
+<text x="490.0" y="508.0" class="t-muted" font-size="7.5" text-anchor="middle">reachable and down</text>
+<text x="490.0" y="523.0" class="t-security" font-size="7" text-anchor="middle">are kept</text>
+</g>
+<rect x="600" y="376.0" width="160" height="36" rx="6" class="c-mask"/>
+<rect x="600" y="376.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
+<text x="610" y="392.0" class="t-primary" font-size="9.5" font-weight="600">Rerouted</text>
+<text x="610" y="403.0" class="t-muted" font-size="7">all blocked: redirect_ip</text>
+<rect x="600" y="420.0" width="160" height="36" rx="6" class="c-mask"/>
+<rect x="600" y="420.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
+<text x="610" y="436.0" class="t-primary" font-size="9.5" font-weight="600">Substituted</text>
+<text x="610" y="447.0" class="t-muted" font-size="7">all blocked, substitute up</text>
+<rect x="600" y="464.0" width="160" height="36" rx="6" class="c-mask"/>
+<rect x="600" y="464.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
+<text x="610" y="480.0" class="t-primary" font-size="9.5" font-weight="600">Filtered</text>
+<text x="610" y="491.0" class="t-muted" font-size="7">some blocked: removed</text>
+<rect x="600" y="508.0" width="160" height="36" rx="6" class="c-mask"/>
+<rect x="600" y="508.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
+<text x="610" y="524.0" class="t-primary" font-size="9.5" font-weight="600">Real IPs</text>
+<text x="610" y="535.0" class="t-muted" font-size="7">none blocked; TTL ≤ 60 s</text>
+<g><title>Client</title>
+<rect x="780" y="628" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="780" y="628" width="140" height="60" rx="6" class="c-external" stroke-width="1.5"/>
+<g class="sigil s-external" transform="translate(786 634) scale(0.6875)"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11"/></g>
+<text x="850.0" y="647.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Client</text>
+<text x="850.0" y="662.0" class="t-muted" font-size="7.5" text-anchor="middle">connects to</text>
+<text x="850.0" y="677.0" class="t-external" font-size="7" text-anchor="middle">redirect_ip :443 / :80</text>
+</g>
+<g><title>Forwarder</title>
+<rect x="600" y="628" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="600" y="628" width="140" height="60" rx="6" class="c-frontend" stroke-width="1.5"/>
+<g class="sigil s-frontend" transform="translate(606 634) scale(0.6875)"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6.5h12"/></g>
+<text x="670.0" y="647.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Forwarder</text>
+<text x="670.0" y="662.0" class="t-muted" font-size="7.5" text-anchor="middle">reads SNI or Host</text>
+<text x="670.0" y="677.0" class="t-frontend" font-size="7" text-anchor="middle">never decrypts</text>
+</g>
+<g><title>Route table</title>
+<rect x="420" y="628" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="420" y="628" width="140" height="60" rx="6" class="c-database" stroke-width="1.5"/>
+<g class="sigil s-database" transform="translate(426 634) scale(0.6875)"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></g>
+<text x="490.0" y="647.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Route table</text>
+<text x="490.0" y="662.0" class="t-muted" font-size="7.5" text-anchor="middle">rerouted name</text>
+<text x="490.0" y="677.0" class="t-database" font-size="7" text-anchor="middle">→ its real IPs</text>
+</g>
+<g><title>HTTP proxy</title>
+<rect x="240" y="628" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="240" y="628" width="140" height="60" rx="6" class="c-cloud" stroke-width="1.5"/>
+<g class="sigil s-cloud" transform="translate(246 634) scale(0.6875)"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.6 1.2 2.4 2.4 0 0 0 .2 4.8Z"/></g>
+<text x="310.0" y="647.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">HTTP proxy</text>
+<text x="310.0" y="662.0" class="t-muted" font-size="7.5" text-anchor="middle">CONNECT to a real IP</text>
+<text x="310.0" y="677.0" class="t-cloud" font-size="7" text-anchor="middle">VPN or VPS exit</text>
+</g>
+<g><title>Website</title>
+<rect x="60" y="628" width="140" height="60" rx="6" class="c-mask"/>
+<rect x="60" y="628" width="140" height="60" rx="6" class="c-external" stroke-width="1.5"/>
+<g class="sigil s-external" transform="translate(66 634) scale(0.6875)"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11"/></g>
+<text x="130.0" y="647.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Website</text>
+<text x="130.0" y="662.0" class="t-muted" font-size="7.5" text-anchor="middle">reached through</text>
+<text x="130.0" y="677.0" class="t-external" font-size="7" text-anchor="middle">an unblocked exit</text>
+</g>
+<path d="M 200 128.0 L 240 128.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 380 128.0 L 420 128.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 560 128.0 L 600 128.0" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrow-emphasis)"/><path d="M 490.0 158 L 490.0 228" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 560 258.0 L 600 258.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 670.0 228 L 670.0 158" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrow-emphasis)"/><path d="M 490.0 288 L 490.0 364" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 420 394.0 L 380 394.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 310.0 424 L 310.0 474" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 380 504.0 L 420 504.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 560 382.0 L 572 382.0 L 572 366.0 L 630 366.0 L 630 376.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 560 504.0 L 586 504.0" class="a-default" stroke-width="1.4"/><path d="M 586 394.0 L 586 526.0" class="a-default" stroke-width="1.4"/><path d="M 586 394.0 L 600 394.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 586 438.0 L 600 438.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 586 482.0 L 600 482.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 586 526.0 L 600 526.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 240 394.0 L 228 394.0 L 228 558.0 L 630 558.0 L 630 544.0" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 760 394.0 L 774 394.0" class="a-default" stroke-width="1.4"/><path d="M 760 438.0 L 774 438.0" class="a-default" stroke-width="1.4"/><path d="M 760 482.0 L 774 482.0" class="a-default" stroke-width="1.4"/><path d="M 760 526.0 L 774 526.0" class="a-default" stroke-width="1.4"/><path d="M 774 526.0 L 774 314.0 L 700.0 314.0 L 700.0 288" class="a-default" stroke-width="1.4" marker-end="url(#arrow-default)"/><path d="M 780 658.0 L 740 658.0" class="a-dashed" stroke-width="1.4" marker-end="url(#arrow-dashed)"/><path d="M 600 658.0 L 560 658.0" class="a-dashed" stroke-width="1.4" marker-end="url(#arrow-dashed)"/><path d="M 420 658.0 L 380 658.0" class="a-dashed" stroke-width="1.4" marker-end="url(#arrow-dashed)"/><path d="M 240 658.0 L 200 658.0" class="a-dashed" stroke-width="1.4" marker-end="url(#arrow-dashed)"/>
+<rect x="563.9" y="109.0" width="32.2" height="14" rx="3" class="c-mask"/><text x="580.0" y="119.0" class="t-backend" font-size="8" text-anchor="middle">fresh</text><rect x="454.5" y="187.0" width="71.0" height="14" rx="3" class="c-mask"/><text x="490.0" y="197.0" class="t-muted" font-size="8" text-anchor="middle">stale or miss</text><rect x="563.9" y="239.0" width="32.2" height="14" rx="3" class="c-mask"/><text x="580.0" y="249.0" class="t-muted" font-size="8" text-anchor="middle">not A</text><rect x="483.6" y="320.0" width="12.8" height="14" rx="3" class="c-mask"/><text x="490.0" y="330.0" class="t-muted" font-size="8" text-anchor="middle">A</text><rect x="391.1" y="375.0" width="17.7" height="14" rx="3" class="c-mask"/><text x="400.0" y="385.0" class="t-muted" font-size="8" text-anchor="middle">no</text><rect x="298.8" y="443.0" width="22.5" height="14" rx="3" class="c-mask"/><text x="310.0" y="453.0" class="t-muted" font-size="8" text-anchor="middle">yes</text><rect x="581.5" y="354.0" width="37.1" height="14" rx="3" class="c-mask"/><text x="600" y="364.0" class="t-muted" font-size="8" text-anchor="middle">listed</text><circle cx="586" cy="504.0" r="2.6" class="m-default"/><rect x="399.6" y="552.0" width="80.8" height="14" rx="3" class="c-mask"/><text x="440.0" y="562.0" class="t-muted" font-size="8" text-anchor="middle">no candidate IP</text><circle cx="774" cy="394.0" r="2.6" class="m-default"/><circle cx="774" cy="438.0" r="2.6" class="m-default"/><circle cx="774" cy="482.0" r="2.6" class="m-default"/><path d="M 760 382.0 L 768 382.0 A 6 6 0 0 1 780 382.0 L 850.0 382.0 L 850.0 628" class="a-dashed" stroke-width="1.4" marker-end="url(#arrow-dashed)"/><rect x="809.6" y="558.0" width="80.8" height="14" rx="3" class="c-mask"/><text x="850.0" y="568.0" class="t-frontend" font-size="8" text-anchor="middle">client connects</text><rect x="566.3" y="639.0" width="27.4" height="14" rx="3" class="c-mask"/><text x="580.0" y="649.0" class="t-muted" font-size="8" text-anchor="middle">name</text>
+<rect x="50" y="73" width="177.4" height="15" rx="3" class="c-mask"/><text x="54" y="84" class="t-dim" font-size="10" font-weight="600">01 / Front end and fast path</text><rect x="50" y="203" width="92.7" height="15" rx="3" class="c-mask"/><text x="54" y="214" class="t-dim" font-size="10" font-weight="600">02 / Slow path</text><rect x="50" y="333" width="159.2" height="15" rx="3" class="c-mask"/><text x="54" y="344" class="t-dim" font-size="10" font-weight="600">03 / Policy for A answers</text><rect x="50" y="603" width="153.2" height="15" rx="3" class="c-mask"/><text x="54" y="614" class="t-dim" font-size="10" font-weight="600">04 / Rerouted connection</text>
+<text x="40" y="730" class="t-primary" font-size="12" font-weight="650">Legend</text>
+<rect x="40" y="742" width="14" height="9" rx="2" class="c-external" stroke-width="1"/>
+<text x="62" y="750" class="t-muted" font-size="7.5" font-weight="500">Outside dienes</text>
+<rect x="144.39999999999998" y="742" width="14" height="9" rx="2" class="c-frontend" stroke-width="1"/>
+<text x="166.39999999999998" y="750" class="t-muted" font-size="7.5" font-weight="500">Listener</text>
+<rect x="221.2" y="742" width="14" height="9" rx="2" class="c-backend" stroke-width="1"/>
+<text x="243.2" y="750" class="t-muted" font-size="7.5" font-weight="500">Step or result</text>
+<rect x="325.59999999999997" y="742" width="14" height="9" rx="2" class="c-security" stroke-width="1"/>
+<text x="347.59999999999997" y="750" class="t-muted" font-size="7.5" font-weight="500">Decision</text>
+<rect x="402.4" y="742" width="14" height="9" rx="2" class="c-database" stroke-width="1"/>
+<text x="424.4" y="750" class="t-muted" font-size="7.5" font-weight="500">Cache or table</text>
+<rect x="506.79999999999995" y="742" width="14" height="9" rx="2" class="c-cloud" stroke-width="1"/>
+<text x="528.8" y="750" class="t-muted" font-size="7.5" font-weight="500">Upstream or proxy</text>
+<path d="M 625.0 746.5 L 647.0 746.5" class="a-emphasis" stroke-width="1" marker-end="url(#arrow-emphasis)"/>
+<text x="655.0" y="750" class="t-muted" font-size="7.5" font-weight="500">Answer</text>
+<path d="M 700.6 746.5 L 722.6 746.5" class="a-dashed" stroke-width="1" marker-end="url(#arrow-dashed)"/>
+<text x="730.6" y="750" class="t-muted" font-size="7.5" font-weight="500">Rerouted connection</text>
+</svg>

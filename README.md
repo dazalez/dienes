@@ -34,6 +34,10 @@ client ──TLS :443──> dienes (reads SNI) ──CONNECT──> HTTP proxy 
    forwards the connection, **without decrypting it**, through an HTTP `CONNECT` proxy with an unblocked exit (for
    example [gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on`).
 
+The full path of a query, from the cache to the policy and a rerouted connection:
+
+![How a DNS query moves through dienes](docs/request-flow.svg)
+
 The usual setup is to make dienes the **upstream of the DNS server you already run** (AdGuard Home, Pi-hole…): you
 keep your filtering and, if dienes goes down, your DNS falls back to its fallback resolvers. Full details in
 [`docs/architecture.md`](docs/architecture.md).
