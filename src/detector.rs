@@ -11,7 +11,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tracing::debug;
 
 use crate::config::RerouteConfig;
-use crate::feed::{Feed, FeedStatus};
+use crate::feed::Feed;
 use crate::metrics::METRICS;
 use crate::proxy::Proxy;
 use crate::ranges::{PrefixMap, Ranges};
@@ -39,8 +39,6 @@ pub enum Cause {
     Cached,
     /// Probed while the query waited, within the budget.
     Probed,
-    /// No block active: answered at once while a background probe runs.
-    Deferred,
     /// The probe outlasted the budget: blocked for this answer.
     OverBudget,
     /// Listed by an IP feed.
@@ -55,7 +53,6 @@ impl Cause {
             Self::None => "none",
             Self::Cached => "cached",
             Self::Probed => "probed",
-            Self::Deferred => "deferred",
             Self::OverBudget => "over_budget",
             Self::IpFeed => "ip_feed",
             Self::DomainFeed => "domain_feed",
@@ -87,7 +84,6 @@ struct Decision {
     verdict: Verdict,
     stored_at: Instant,
     ttl: Duration,
-    feed_epoch: u64,
 }
 
 struct DecisionExpiry;
@@ -169,7 +165,6 @@ impl Detector {
         let verdicts = store.verdicts()?;
         self.decisions.invalidate_all();
         let (now, now_instant) = (SystemTime::now(), Instant::now());
-        let feed_epoch = self.feed_epoch();
         for v in verdicts {
             let reached = UNIX_EPOCH + Duration::from_millis(v.stored_at);
             let age = now.duration_since(reached).unwrap_or_default();
@@ -184,7 +179,6 @@ impl Detector {
                         verdict: v.verdict,
                         stored_at,
                         ttl: v.ttl,
-                        feed_epoch,
                     },
                 );
             }
@@ -205,16 +199,7 @@ impl Detector {
         self.feed.as_ref().is_some_and(|f| f.lists(ip))
     }
 
-    fn feed_epoch(&self) -> u64 {
-        self.feed.as_ref().map_or(0, |f| f.epoch())
-    }
-
-    /// `wait`: wait for unknown IPs within the budget even outside an active block.
-    pub async fn check_all(
-        self: &Arc<Self>,
-        ips: &[Ipv4Addr],
-        wait: bool,
-    ) -> Vec<(Ipv4Addr, Verdict, Cause)> {
+    pub async fn check_all(self: &Arc<Self>, ips: &[Ipv4Addr]) -> Vec<(Ipv4Addr, Verdict, Cause)> {
         let known: Option<Vec<_>> = ips
             .iter()
             .map(|&ip| self.recall(ip).map(|(v, c)| (ip, v, c)))
@@ -226,7 +211,7 @@ impl Detector {
         for &ip in ips {
             let this = Arc::clone(self);
             set.spawn(async move {
-                let (verdict, cause) = this.judge(ip, wait).await;
+                let (verdict, cause) = this.judge(ip).await;
                 (ip, verdict, cause)
             });
         }
@@ -234,19 +219,13 @@ impl Detector {
     }
 
     #[cfg(test)]
-    pub async fn check(self: &Arc<Self>, ip: Ipv4Addr, wait: bool) -> Verdict {
-        self.judge(ip, wait).await.0
+    pub async fn check(self: &Arc<Self>, ip: Ipv4Addr) -> Verdict {
+        self.judge(ip).await.0
     }
 
-    async fn judge(self: &Arc<Self>, ip: Ipv4Addr, wait: bool) -> (Verdict, Cause) {
+    async fn judge(self: &Arc<Self>, ip: Ipv4Addr) -> (Verdict, Cause) {
         if let Some(known) = self.recall(ip) {
             return known;
-        }
-        // Outside a block, answering at once matters more than catching an unlisted block on
-        // the first query: the probe still runs and its verdict applies from the next one.
-        if !wait && self.feed.as_ref().map(|f| f.status()) == Some(FeedStatus::Inactive) {
-            self.spawn_probe(ip);
-            return (Verdict::Reachable, Cause::Deferred);
         }
         // The probe keeps running past the budget and stores the definitive verdict.
         match tokio::time::timeout(self.budget, self.spawn_probe(ip)).await {
@@ -264,10 +243,7 @@ impl Detector {
         if self.listed(ip) {
             return Some((Verdict::Blocked, Cause::IpFeed));
         }
-        let decision = self
-            .decisions
-            .get(&ip)
-            .filter(|d| d.feed_epoch == self.feed_epoch())?;
+        let decision = self.decisions.get(&ip)?;
         let aged =
             decision.stored_at.elapsed().as_secs_f64() > decision.ttl.as_secs_f64() * REPROBE_AFTER;
         if aged && !self.probes.is_running(&ip) {
@@ -278,10 +254,8 @@ impl Detector {
 
     /// Cached verdicts: address, verdict, age and lifetime.
     pub fn verdicts(&self) -> Vec<(Ipv4Addr, Verdict, Duration, Duration)> {
-        let epoch = self.feed_epoch();
         self.decisions
             .iter()
-            .filter(|(_, d)| d.feed_epoch == epoch)
             .map(|(ip, d)| (*ip, d.verdict, d.stored_at.elapsed(), d.ttl))
             .collect()
     }
@@ -292,7 +266,6 @@ impl Detector {
     }
 
     async fn probe_and_store(&self, ip: Ipv4Addr) -> Verdict {
-        let feed_epoch = self.feed_epoch();
         let verdict = {
             let _permit = self.permits.acquire().await;
             if self.connects_directly(ip).await {
@@ -311,7 +284,6 @@ impl Detector {
                 verdict,
                 stored_at: Instant::now(),
                 ttl,
-                feed_epoch,
             },
         );
         if let Some(store) = self.store.get() {
@@ -410,20 +382,16 @@ mod tests {
     #[tokio::test]
     async fn probes_and_caches_verdicts() {
         let (d, listener) = loopback_detector().await;
-        assert_eq!(d.check(UP, false).await, Verdict::Reachable);
-        assert_eq!(d.check(DOWN, false).await, Verdict::Blocked);
+        assert_eq!(d.check(UP).await, Verdict::Reachable);
+        assert_eq!(d.check(DOWN).await, Verdict::Blocked);
         drop(listener);
-        assert_eq!(
-            d.check(UP, false).await,
-            Verdict::Reachable,
-            "cached verdict"
-        );
+        assert_eq!(d.check(UP).await, Verdict::Reachable, "cached verdict");
     }
 
     #[tokio::test]
     async fn check_all_mixes_verdicts() {
         let (d, _l) = loopback_detector().await;
-        let mut verdicts = d.check_all(&[UP, DOWN], false).await;
+        let mut verdicts = d.check_all(&[UP, DOWN]).await;
         verdicts.sort_by_key(|(ip, ..)| *ip);
         assert_eq!(
             verdicts,
@@ -432,7 +400,7 @@ mod tests {
                 (DOWN, Verdict::Blocked, Cause::Probed)
             ]
         );
-        let again = d.check_all(&[UP], false).await;
+        let again = d.check_all(&[UP]).await;
         assert_eq!(again, [(UP, Verdict::Reachable, Cause::Cached)]);
     }
 
@@ -455,13 +423,10 @@ mod tests {
         };
         let open = base.ports[0];
         assert_eq!(
-            detector(vec![closed, open]).check(UP, false).await,
+            detector(vec![closed, open]).check(UP).await,
             Verdict::Reachable
         );
-        assert_eq!(
-            detector(vec![closed]).check(UP, false).await,
-            Verdict::Blocked
-        );
+        assert_eq!(detector(vec![closed]).check(UP).await, Verdict::Blocked);
     }
 
     #[test]
@@ -483,10 +448,7 @@ mod tests {
         let d = Arc::new(Detector::new(&cfg, None, None).unwrap());
         let t = Instant::now();
         // TEST-NET-1 is never routed: the connection times out or fails, never succeeds.
-        assert_eq!(
-            d.check(Ipv4Addr::new(192, 0, 2, 1), false).await,
-            Verdict::Blocked
-        );
+        assert_eq!(d.check(Ipv4Addr::new(192, 0, 2, 1)).await, Verdict::Blocked);
         assert!(t.elapsed() < Duration::from_secs(1));
     }
 
@@ -524,50 +486,34 @@ mod tests {
             d.is_candidate(listed),
             "listed IPs are candidates outside the ranges too"
         );
-        assert_eq!(d.check(listed, false).await, Verdict::Blocked);
+        assert_eq!(d.check(listed).await, Verdict::Blocked);
         assert!(!d.probes.is_running(&listed));
         assert!(d.decisions.get(&listed).is_none());
     }
 
     #[tokio::test]
-    async fn outside_a_block_unknown_ips_are_answered_at_once() {
+    async fn unknown_ips_are_probed_while_no_block_is_active() {
         let server = FeedServer::start("").await;
         let feed = Arc::new(server.feed(600));
         feed.refresh().await.unwrap();
         let (d, _l) = detector_with(Some(feed), None).await;
-
         assert_eq!(
-            d.check(DOWN, false).await,
-            Verdict::Reachable,
-            "no waiting for the probe"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(
-            d.check(DOWN, false).await,
-            Verdict::Blocked,
-            "the background verdict applies"
+            d.check_all(&[DOWN]).await,
+            [(DOWN, Verdict::Blocked, Cause::Probed)]
         );
     }
 
     #[tokio::test]
-    async fn verdicts_are_discarded_when_a_block_starts() {
+    async fn verdicts_of_unlisted_ips_outlive_a_block_starting() {
         let server = FeedServer::start("").await;
         let feed = Arc::new(server.feed(600));
         feed.refresh().await.unwrap();
-        let (d, listener) = detector_with(Some(feed.clone()), None).await;
-        d.check(UP, false).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(d.known(UP), Some(Verdict::Reachable));
+        let (d, _l) = detector_with(Some(feed.clone()), None).await;
+        d.check(UP).await;
 
         server.set("10.9.9.9\n");
         feed.refresh().await.unwrap();
-        assert_eq!(d.known(UP), None);
-        drop(listener);
-        assert_eq!(
-            d.check(UP, false).await,
-            Verdict::Blocked,
-            "re-probed under the new state"
-        );
+        assert_eq!(d.known(UP), Some(Verdict::Reachable));
     }
 
     #[tokio::test]
@@ -579,26 +525,17 @@ mod tests {
         )
         .await;
         assert_eq!(
-            d.check(DOWN, false).await,
+            d.check(DOWN).await,
             Verdict::Blocked,
             "reachable through the proxy"
         );
 
         let (d, _l) = detector_with(None, Some(healthy_proxy(None).await)).await;
         assert_eq!(
-            d.check(DOWN, false).await,
+            d.check(DOWN).await,
             Verdict::Down,
             "unreachable through the proxy too"
         );
-    }
-
-    #[tokio::test]
-    async fn waiting_ignores_the_inactive_shortcut() {
-        let server = FeedServer::start("").await;
-        let feed = Arc::new(server.feed(600));
-        feed.refresh().await.unwrap();
-        let (d, _l) = detector_with(Some(feed), None).await;
-        assert_eq!(d.check(DOWN, true).await, Verdict::Blocked);
     }
 
     #[tokio::test]
@@ -607,7 +544,7 @@ mod tests {
         let store = db.open();
         let (d, _l) = loopback_detector().await;
         d.persist_to(store.clone()).unwrap();
-        d.check(DOWN, false).await;
+        d.check(DOWN).await;
         store.flush();
         let now = unix_millis(SystemTime::now());
         store.add_verdict(StoredVerdict {

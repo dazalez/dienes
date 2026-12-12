@@ -155,7 +155,7 @@ impl Policy {
             );
         }
 
-        let verdicts = self.detector.check_all(&candidates, named).await;
+        let verdicts = self.detector.check_all(&candidates).await;
         let blocked: HashSet<Ipv4Addr> = verdicts
             .iter()
             .filter_map(|&(ip, v, _)| (v == Verdict::Blocked).then_some(ip))
@@ -249,7 +249,7 @@ impl Policy {
         substitutes.dedup();
         let reachable: Vec<Ipv4Addr> = self
             .detector
-            .check_all(&substitutes, true)
+            .check_all(&substitutes)
             .await
             .into_iter()
             .filter_map(|(ip, v, _)| (v == Verdict::Reachable).then_some(ip))
@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn named_domains_are_probed_outside_a_block() {
+    async fn candidates_are_probed_outside_a_block() {
         let server = FeedServer::start("").await;
         let feed = Arc::new(feed_of(&[(server.url(), FeedKind::Ips)], 600));
         feed.refresh().await.unwrap();
@@ -513,12 +513,8 @@ mod tests {
         assert_eq!(ips(&p.apply_a("example.com", msg).await.0), [REDIRECT]);
         let msg = a_response("other.test", &[[127, 0, 0, 4]], 300);
         let (out, applied) = p.apply_a("other.test", msg).await;
-        assert_eq!(
-            ips(&out),
-            [Ipv4Addr::new(127, 0, 0, 4)],
-            "unnamed candidates still take the shortcut"
-        );
-        assert_eq!(applied.cause, Cause::Deferred);
+        assert_eq!(ips(&out), [REDIRECT], "unnamed candidates too");
+        assert_eq!(applied.cause, Cause::Probed);
     }
 
     #[tokio::test]

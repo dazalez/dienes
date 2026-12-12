@@ -175,10 +175,9 @@ Status: ✅ implemented · ⏳ pending.
   reachable there → blocked; unreachable there too → down (rerouting would not help, so the real IP is kept). Without
   a healthy proxy it counts as blocked.
 - **4d Verdict cache** ✅: IP → {reachable | blocked | down} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min).
-  Re-probed in the background after 80 % of its lifetime. Verdicts taken before a block started or ended (a feed
-  status change) are discarded. With `[storage] path`, verdicts are also written to the database and read back at
-  start with their remaining lifetime; the first feed refresh after a restart that finds a block active discards
-  them, as any status change does.
+  Re-probed in the background after 80 % of its lifetime. The feeds never discard them: they only decide the entries
+  they list. With `[storage] path`, verdicts are also written to the database and read back at start with their
+  remaining lifetime.
 
 ### [5] Policy engine ✅
 For each IP in an A response:
@@ -188,9 +187,7 @@ For each IP in an A response:
 | Not a candidate | Real IP | 0 |
 | Listed by the feed | Blocked | 0 |
 | Cached verdict | Apply it | 0 |
-| Unknown candidate from a range, feed says no block is active | Real IP now, probe in the background | 0 |
-| Unknown candidate from a range, block active or no usable feed | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
-| Unknown IP of a name in `domains` | Synchronous probe within budget, whatever the feed says: such names are configured because they are blocked outside the feed's blocks | As above |
+| Unknown candidate (from a range or of a name in `domains`), whatever the feed's status | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
 
 Only `blocked` IPs are acted on; `reachable` and `down` ones are kept. A name listed by a domain feed skips this
 table: all its IPs count as blocked.
@@ -264,8 +261,8 @@ Nothing it shows costs the DNS path anything it has to wait for:
   names, changed names, clients and types in 10-minute buckets for the top lists (24 h, at most 2 000 names per
   bucket). Measured: a cache hit takes +0.2 µs with it on (~0.3 µs → ~0.5 µs inside dienes).
 - **Decision and cause:** the policy stores in each cache entry what it did and how the deciding verdicts were
-  reached (a domain feed, an IP feed, a probe within the budget, a probe past it, a cached verdict, or no block
-  active), so a cache hit reports them by copying a few bytes.
+  reached (a domain feed, an IP feed, a probe within the budget, a probe past it, or a cached verdict), so a cache hit
+  reports them by copying a few bytes.
 - **Connections:** the forwarder records open tunnels and, once closed or rejected (no name, domain not rerouted,
   proxy failure, connection limit), the last `connection_log_size` of them.
 - **State:** the route table, the cached verdicts, each feed list (freshness, entries, last error) and the proxy
@@ -350,8 +347,6 @@ To reduce the last item: a WireGuard VPN and a nearby exit server.
   series and logs and the probe verdicts, unless `[storage] path` is set. The SQLite file must be on a local disk
   (not NFS) and used by one process at a time.
 - The block feed may go down or change format; probing keeps working without it.
-- Outside an active block, the first query for an IP blocked by the ISP but missing from the feed gets the real IP;
-  its background probe fixes the following queries. Names in `domains` are always probed synchronously instead.
 - A blocked IP that is neither in a candidate range nor in a feed, for a name not in `domains` nor in a domain feed,
   is never probed: its clients keep failing.
 - A probe only checks that TCP connects. A substitute that accepts connections but does not serve the site (e.g. an

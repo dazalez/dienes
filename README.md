@@ -162,8 +162,8 @@ Each step is delivered working and tested before the next one starts.
    IPs are filtered out or the domain is rerouted, and AAAA/HTTPS/SVCB answers follow the A decision.
 3. [x] **Forwarder:** SNI/Host forwarding through an HTTP `CONNECT` proxy, with proxy health checks.
 4. [x] **Block feed and control checks:** optional plain-text feed of blocked IPs (e.g. hayahora.futbol for LaLiga)
-   refreshed with conditional requests; listed IPs are blocked without probing, and outside an active block no query
-   waits for a probe. A control probe through the proxy tells «blocked by the ISP» from «server down».
+   refreshed with conditional requests; listed IPs are blocked without probing, and the feed decides only the entries
+   it lists. A control probe through the proxy tells «blocked by the ISP» from «server down».
 5. [x] **Observability and packaging:** Prometheus metrics, `/healthz` and `/readyz`, a minimal non-root container
    image, and deployment examples for Docker Compose (next to gluetun) and Kubernetes.
 6. [x] **Domains and substitutes:** configured domains whose IPs are always probed, whatever their range; feeds of

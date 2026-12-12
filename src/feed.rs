@@ -32,7 +32,6 @@ pub struct Feed {
     sources: Vec<Arc<Source>>,
     refresh: Duration,
     max_age: Duration,
-    epoch: AtomicU64,
     domains_epoch: AtomicU64,
     logged: AtomicU8,
 }
@@ -101,7 +100,6 @@ impl Feed {
             sources,
             refresh: Duration::from_secs(cfg.feed_refresh_secs.max(1)),
             max_age: Duration::from_secs(cfg.feed_max_age_secs),
-            epoch: AtomicU64::new(0),
             domains_epoch: AtomicU64::new(0),
             logged: AtomicU8::new(u8::MAX),
         }))
@@ -168,12 +166,6 @@ impl Feed {
         self.sources.iter().any(|source| source.kind == kind)
     }
 
-    /// Changes whenever a block starts or ends, so verdicts taken under the previous state can
-    /// be discarded.
-    pub fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::Relaxed)
-    }
-
     /// Changes whenever a domain list may hold names it did not hold before, so answers decided
     /// under the previous lists can be decided again.
     pub fn domains_epoch(&self) -> u64 {
@@ -182,7 +174,6 @@ impl Feed {
 
     /// Refreshes every list in parallel. A failed list keeps its last content until it ages out.
     pub async fn refresh(&self) -> Result<()> {
-        let was_active = self.status() == FeedStatus::Active;
         let mut set = JoinSet::new();
         for source in &self.sources {
             let (source, client, max_age) = (source.clone(), self.client.clone(), self.max_age);
@@ -201,9 +192,6 @@ impl Feed {
             }
         }
 
-        if was_active != (self.status() == FeedStatus::Active) {
-            self.epoch.fetch_add(1, Ordering::Relaxed);
-        }
         if domains_grew {
             self.domains_epoch.fetch_add(1, Ordering::Relaxed);
         }
@@ -235,7 +223,7 @@ impl Feed {
             match status {
                 FeedStatus::Active => info!("block feed: block active"),
                 FeedStatus::Inactive => info!("block feed: no active block"),
-                FeedStatus::Unknown => warn!("block feed unavailable: probing every candidate"),
+                FeedStatus::Unknown => warn!("block feed unavailable: its lists are ignored"),
             }
         }
     }
@@ -425,7 +413,6 @@ mod tests {
 
         feed.refresh().await.unwrap();
         assert_eq!(feed.status(), FeedStatus::Inactive);
-        let epoch = feed.epoch();
 
         server.set("104.16.0.1\n104.17.0.0/16\n");
         feed.refresh().await.unwrap();
@@ -433,7 +420,6 @@ mod tests {
         assert!(feed.lists(ip("104.16.0.1")));
         assert!(feed.lists(ip("104.17.3.4")));
         assert!(!feed.lists(ip("104.16.0.2")));
-        assert_ne!(feed.epoch(), epoch, "a block started");
 
         server.set("");
         feed.refresh().await.unwrap();
