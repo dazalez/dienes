@@ -27,7 +27,8 @@ export default {
   },
   overview: {
     title: "Overview",
-    subtitle: "How dienes answered and what it rerouted. Updated every {secs} s.",
+    subtitle: "How dienes answered and what it rerouted.",
+    updated_every: "Updated every {secs} s.",
     ranges: { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days" },
     load_error: "Cannot load the statistics",
     status: {
@@ -95,7 +96,7 @@ export default {
     title: "Queries",
     subtitle: "Every answered query, newest first. Expand a row to see the path it took through dienes.",
     off_title: "The query log is off",
-    off: "dienes does not keep DNS queries unless asked to, because they are private. Enable it with <code>query_log = true</code> in the <code>[admin]</code> section; the last <code>query_log_size</code> queries are kept in memory.",
+    off: "dienes does not keep DNS queries unless asked to, because they are private. Enable it with <code>query_log = true</code> in the <code>[admin]</code> section; the last <code>query_log_size</code> queries are kept in memory or, with <code>[storage]</code>, in the database for <code>retention_days</code>.",
     load_error: "Cannot load the queries",
     search: "Domain or client",
     decision: "Decision",
@@ -180,7 +181,8 @@ export default {
     unhealthy: "Unhealthy",
     cached: "cached verdicts",
     blocked: "Blocked addresses",
-    blocked_help: "Addresses unreachable from the ISP connection but reachable through the proxy.",
+    blocked_help:
+      "Addresses unreachable from the ISP connection but reachable through the proxy, or unreachable while the proxy cannot confirm it.",
     reachable: "Reachable addresses",
     reachable_help: "Candidate addresses that answered a direct TCP connection.",
     down: "Down addresses",
@@ -212,7 +214,8 @@ export default {
   },
   config: {
     title: "Configuration",
-    subtitle: "The configuration file. Once saved, dienes applies it by restarting its listeners: the cache starts empty.",
+    subtitle:
+      "The configuration file. Once saved, dienes applies it by restarting its listeners: the cache and the routes start empty, and so do the history and the probe verdicts without [storage].",
     load_error: "Cannot load the configuration",
     no_file_title: "No configuration file",
     no_file: "dienes was started with the defaults. Start it with <code>--config PATH</code> or <code>DIENES_CONFIG</code> to edit the configuration here.",
@@ -298,7 +301,6 @@ export default {
   causes: {
     cached: "a cached probe verdict",
     probed: "a probe the query waited for",
-    deferred: "no block active: real addresses served at once while a background probe runs",
     over_budget: "a probe that outlasted the budget, so the address counted as blocked",
     ip_feed: "a block feed listing the address",
     domain_feed: "a domain feed listing the name"

@@ -27,7 +27,8 @@ export default {
   },
   overview: {
     title: "Resumen",
-    subtitle: "Cómo ha respondido dienes y qué ha desviado. Se actualiza cada {secs} s.",
+    subtitle: "Cómo ha respondido dienes y qué ha desviado.",
+    updated_every: "Se actualiza cada {secs} s.",
     ranges: { "1h": "1 hora", "24h": "24 horas", "7d": "7 días", "30d": "30 días" },
     load_error: "No se pueden cargar las estadísticas",
     status: {
@@ -95,7 +96,7 @@ export default {
     title: "Consultas",
     subtitle: "Cada consulta respondida, de la más reciente a la más antigua. Despliega una fila para ver el camino que siguió dentro de dienes.",
     off_title: "El registro de consultas está desactivado",
-    off: "dienes no guarda las consultas DNS salvo que se le pida, porque son privadas. Actívalo con <code>query_log = true</code> en la sección <code>[admin]</code>; se guardan en memoria las últimas <code>query_log_size</code> consultas.",
+    off: "dienes no guarda las consultas DNS salvo que se le pida, porque son privadas. Actívalo con <code>query_log = true</code> en la sección <code>[admin]</code>; se guardan en memoria las últimas <code>query_log_size</code> consultas o, con <code>[storage]</code>, en la base de datos durante <code>retention_days</code>.",
     load_error: "No se pueden cargar las consultas",
     search: "Dominio o cliente",
     decision: "Decisión",
@@ -181,7 +182,8 @@ export default {
     unhealthy: "No funciona",
     cached: "veredictos en caché",
     blocked: "Direcciones bloqueadas",
-    blocked_help: "Direcciones inalcanzables desde la conexión del ISP pero alcanzables a través del proxy.",
+    blocked_help:
+      "Direcciones inalcanzables desde la conexión del ISP pero alcanzables a través del proxy, o inalcanzables mientras el proxy no puede confirmarlo.",
     reachable: "Direcciones alcanzables",
     reachable_help: "Direcciones candidatas que aceptaron una conexión TCP directa.",
     down: "Direcciones caídas",
@@ -213,7 +215,8 @@ export default {
   },
   config: {
     title: "Configuración",
-    subtitle: "El archivo de configuración. Al guardarlo, dienes lo aplica reiniciando sus listeners: la caché empieza vacía.",
+    subtitle:
+      "El archivo de configuración. Al guardarlo, dienes lo aplica reiniciando sus listeners: la caché y las rutas empiezan vacías, y también el histórico y los veredictos de las sondas sin [storage].",
     load_error: "No se puede cargar la configuración",
     no_file_title: "No hay archivo de configuración",
     no_file: "dienes se inició con los valores por defecto. Inícialo con <code>--config RUTA</code> o <code>DIENES_CONFIG</code> para editar aquí la configuración.",
@@ -302,7 +305,6 @@ export default {
   causes: {
     cached: "un veredicto de sonda en caché",
     probed: "una sonda que la consulta esperó",
-    deferred: "no había bloqueo activo: se sirvieron las direcciones reales al momento mientras una sonda corre en segundo plano",
     over_budget: "una sonda que superó el presupuesto de tiempo, así que la dirección se dio por bloqueada",
     ip_feed: "un feed de bloqueos que incluye la dirección",
     domain_feed: "un feed de dominios que incluye el nombre"

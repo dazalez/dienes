@@ -3,7 +3,10 @@
     <div class="page-header">
       <div>
         <h1>{{ t("overview.title") }}</h1>
-        <p>{{ t("overview.subtitle", { secs: refreshEvery / 1000 }) }}</p>
+        <p>
+          {{ t("overview.subtitle") }}
+          <template v-if="live">{{ t("overview.updated_every", { secs: refreshEvery / 1000 }) }}</template>
+        </p>
       </div>
       <div class="table-header">
         <n-switch v-model:value="live">
