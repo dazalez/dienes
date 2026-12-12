@@ -4,8 +4,9 @@ A DNS server for your network that detects IPs **blocked by your ISP** and route
 (a VPN, a VPS…), without touching your router or configuring each device.
 
 > **Status:** early but functional. Resolution, block detection (probes, configured domains and optional public
-> feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics, a web administration UI and packaging are
-> in place. See the [roadmap](#roadmap).
+> feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics, a web administration UI
+> (with optional SQLite persistence and configuration editing) and packaging are in place. See the
+> [roadmap](#roadmap).
 
 ## Why
 
@@ -109,9 +110,8 @@ With `[admin] enabled = true`, the same port also serves a web UI in English and
   restarting the process.
 
 The query log and the top lists need `[admin] query_log = true`: DNS queries are private, so they are not kept by
-default. Nothing is added to the time a query waits: time series come from
-snapshots of the counters, and query events are queued without waiting (measured: +0.2 µs per cache hit with the
-query log on).
+default. Nothing is added to the time a query waits: time series come from snapshots of the counters, and query
+events are queued without waiting (measured: +0.2 µs per cache hit with the query log on).
 
 Everything lives in memory unless `[storage] path` names a SQLite file: then the time series, the query log, the
 forwarded connections and the probe verdicts survive restarts, queries and connections are kept for
@@ -133,7 +133,7 @@ default value:
 | `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default, each with an optional substitute address), domains whose IPs are always candidates, probing, TTLs, and block feeds (`[[reroute.feeds]]`: URL and `type`, `ips` or `domains`) |
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
 | `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
-| `[admin]` | Web administration UI (served on the `[metrics]` address), query log and its size, login lifetime |
+| `[admin]` | Web administration UI (served on the `[metrics]` address), query log and its size, connection log size, login lifetime |
 | `[storage]` | SQLite file that keeps the web UI's history and the probe verdicts across restarts, and how many days of queries it keeps |
 
 Since 0.2.0 the block feeds live in `[[reroute.feeds]]` with a declared `type`, and the old `[feed]` section is
