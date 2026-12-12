@@ -5,9 +5,19 @@
         <h1>{{ t("overview.title") }}</h1>
         <p>{{ t("overview.subtitle", { secs: refreshEvery / 1000 }) }}</p>
       </div>
-      <n-radio-group v-model:value="range" size="small">
-        <n-radio-button v-for="r in ranges" :key="r" :value="r" :label="t(`overview.ranges.${r}`)" />
-      </n-radio-group>
+      <div class="table-header">
+        <n-switch v-model:value="live">
+          <template #checked>{{ t("common.live") }}</template>
+          <template #unchecked>{{ t("common.paused") }}</template>
+        </n-switch>
+        <n-button size="small" :loading="loading" @click="refresh">
+          <template #icon><n-icon :component="RefreshOutlined" /></template>
+          {{ t("common.refresh") }}
+        </n-button>
+        <n-radio-group v-model:value="range" size="small">
+          <n-radio-button v-for="r in ranges" :key="r" :value="r" :label="t(`overview.ranges.${r}`)" />
+        </n-radio-group>
+      </div>
     </div>
 
     <n-alert v-if="error" type="error" :title="t('overview.load_error')">{{ error }}</n-alert>
@@ -147,7 +157,8 @@
 </template>
 
 <script setup>
-import { NAlert, NCard, NGi, NGrid, NRadioButton, NRadioGroup, NSpin, NTag, NText } from "naive-ui"
+import { RefreshOutlined } from "@vicons/material"
+import { NAlert, NButton, NCard, NGi, NGrid, NIcon, NRadioButton, NRadioGroup, NSpin, NSwitch, NTag, NText } from "naive-ui"
 import { computed, ref, watch } from "vue"
 import VChart from "vue-echarts"
 import { api } from "@/api"
@@ -162,17 +173,18 @@ const ranges = ["1h", "24h", "7d", "30d"]
 const range = ref(localStorage.getItem("dienes-range") ?? "24h")
 const data = ref(null)
 const status = ref(null)
+const live = ref(true)
 const theme = useChartTheme()
 const refreshEvery = computed(() => (range.value === "1h" ? 10_000 : 60_000))
 
-const { error, refresh } = usePolling(async () => {
+const { loading, error, refresh } = usePolling(async () => {
   const [overview, current] = await Promise.all([
     api.get("/api/overview", { range: range.value }),
     api.get("/api/status")
   ])
   data.value = overview
   status.value = current
-}, refreshEvery)
+}, computed(() => (live.value ? refreshEvery.value : 0)))
 
 watch(range, (value) => {
   localStorage.setItem("dienes-range", value)

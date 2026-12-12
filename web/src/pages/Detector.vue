@@ -5,10 +5,16 @@
         <h1>{{ t("detector.title") }}</h1>
         <p>{{ t("detector.subtitle") }}</p>
       </div>
-      <n-button size="small" :loading="loading" @click="refresh">
-        <template #icon><n-icon :component="RefreshOutlined" /></template>
-        {{ t("common.refresh") }}
-      </n-button>
+      <div class="table-header">
+        <n-switch v-model:value="live">
+          <template #checked>{{ t("common.live") }}</template>
+          <template #unchecked>{{ t("common.paused") }}</template>
+        </n-switch>
+        <n-button size="small" :loading="loading" @click="refresh">
+          <template #icon><n-icon :component="RefreshOutlined" /></template>
+          {{ t("common.refresh") }}
+        </n-button>
+      </div>
     </div>
 
     <n-alert v-if="error" type="error" :title="t('detector.load_error')">{{ error }}</n-alert>
@@ -66,7 +72,7 @@
 
 <script setup>
 import { RefreshOutlined } from "@vicons/material"
-import { NAlert, NButton, NCard, NDataTable, NEmpty, NGi, NGrid, NIcon, NInput, NRadioButton, NRadioGroup, NTag } from "naive-ui"
+import { NAlert, NButton, NCard, NDataTable, NEmpty, NGi, NGrid, NIcon, NInput, NRadioButton, NRadioGroup, NSwitch, NTag } from "naive-ui"
 import { computed, h, ref } from "vue"
 import { api } from "@/api"
 import StatCard from "@/components/StatCard.vue"
@@ -75,6 +81,7 @@ import { t } from "@/i18n"
 import { usePolling } from "@/polling"
 
 const data = ref(null)
+const live = ref(true)
 const status = ref(null)
 const verdict = ref("")
 const ipSearch = ref("")
@@ -82,7 +89,7 @@ const { loading, error, refresh } = usePolling(async () => {
   const [detector, current] = await Promise.all([api.get("/api/detector"), api.get("/api/status")])
   data.value = detector
   status.value = current
-}, 10_000)
+}, computed(() => (live.value ? 10_000 : 0)))
 
 const proxyState = computed(() => {
   const proxy = status.value?.proxy

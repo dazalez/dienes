@@ -5,10 +5,16 @@
         <h1>{{ t("routing.title") }}</h1>
         <p>{{ t("routing.subtitle") }}</p>
       </div>
-      <n-button size="small" :loading="loading" @click="refresh">
-        <template #icon><n-icon :component="RefreshOutlined" /></template>
-        {{ t("common.refresh") }}
-      </n-button>
+      <div class="table-header">
+        <n-switch v-model:value="live">
+          <template #checked>{{ t("common.live") }}</template>
+          <template #unchecked>{{ t("common.paused") }}</template>
+        </n-switch>
+        <n-button size="small" :loading="loading" @click="refresh">
+          <template #icon><n-icon :component="RefreshOutlined" /></template>
+          {{ t("common.refresh") }}
+        </n-button>
+      </div>
     </div>
 
     <n-alert v-if="error" type="error" :title="t('routing.load_error')">{{ error }}</n-alert>
@@ -51,7 +57,7 @@
 
 <script setup>
 import { RefreshOutlined } from "@vicons/material"
-import { NAlert, NButton, NCard, NDataTable, NIcon, NInput, NTag, NText } from "naive-ui"
+import { NAlert, NButton, NCard, NDataTable, NIcon, NInput, NSwitch, NTag, NText } from "naive-ui"
 import { computed, h, ref } from "vue"
 import { api } from "@/api"
 import { bytes, duration, rejectReason, time } from "@/format"
@@ -59,10 +65,11 @@ import { t } from "@/i18n"
 import { usePolling } from "@/polling"
 
 const data = ref(null)
+const live = ref(true)
 const routeSearch = ref("")
 const { loading, error, refresh } = usePolling(async () => {
   data.value = await api.get("/api/routing")
-}, 5_000)
+}, computed(() => (live.value ? 5_000 : 0)))
 
 const routes = computed(() => {
   const s = routeSearch.value?.trim().toLowerCase()
