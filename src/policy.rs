@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tracing::debug;
 
-use crate::config::RerouteConfig;
+use crate::config::{DomainEntry, RerouteConfig};
 use crate::detector::{Cause, Detector, Verdict};
 use crate::domains::Domains;
 use crate::feed::Feed;
@@ -74,6 +74,7 @@ impl Decision {
 pub struct Policy {
     detector: Arc<Detector>,
     domains: Domains,
+    always: Domains,
     feed: Option<Arc<Feed>>,
     routes: Arc<RouteTable>,
     proxy: Arc<Proxy>,
@@ -89,9 +90,11 @@ impl Policy {
         proxy: Arc<Proxy>,
         feed: Option<Arc<Feed>>,
     ) -> Result<Self> {
+        let (domains, always) = domain_sets(&cfg.domains)?;
         Ok(Self {
             detector: Arc::new(Detector::new(cfg, feed.clone(), Some(proxy.clone()))?),
-            domains: Domains::parse(&cfg.domains)?,
+            domains,
+            always,
             feed,
             routes,
             proxy,
@@ -127,6 +130,14 @@ impl Policy {
             configured: named,
             ..Applied::default()
         };
+
+        if names.iter().any(|n| self.always.matches(n)) {
+            let capped = Applied {
+                cause: Cause::DomainConfig,
+                ..capped
+            };
+            return self.reroute(name, &msg, &info, &ips, capped);
+        }
 
         if let Some(feed) = &self.feed
             && names.iter().any(|n| feed.lists_domain(n))
@@ -280,6 +291,17 @@ impl Policy {
     }
 }
 
+/// Every configured domain, and those always rerouted.
+fn domain_sets(entries: &[DomainEntry]) -> Result<(Domains, Domains)> {
+    let all: Vec<&str> = entries.iter().map(DomainEntry::domain).collect();
+    let always: Vec<&str> = entries
+        .iter()
+        .filter(|d| d.always())
+        .map(DomainEntry::domain)
+        .collect();
+    Ok((Domains::parse(&all)?, Domains::parse(&always)?))
+}
+
 pub fn applies_to(qtype: u16) -> bool {
     qtype == wire::TYPE_A || is_derived_type(qtype)
 }
@@ -293,7 +315,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::{CandidateRange, FeedKind, SubstitutedRange};
+    use crate::config::{CandidateRange, DetailedDomain, FeedKind, SubstitutedRange};
     use crate::detector::testutil::loopback_detector;
     use crate::feed::testutil::{FeedServer, feed_of};
     use crate::wire::testutil::*;
@@ -313,6 +335,7 @@ mod tests {
         let policy = Policy {
             detector,
             domains: Domains::default(),
+            always: Domains::default(),
             feed: None,
             routes: Arc::new(RouteTable::new(Duration::from_secs(60))),
             proxy: Arc::new(proxy),
@@ -337,10 +360,12 @@ mod tests {
             "127.0.0.1:1".parse().unwrap(),
         );
         proxy.set_healthy(true);
+        let (domains, always) = domain_sets(&cfg.domains).unwrap();
         let policy = Policy {
             // Without a proxy for control probes, unreachable means blocked rather than down.
             detector: Arc::new(Detector::new(&cfg, feed.clone(), None).unwrap()),
-            domains: Domains::parse(&cfg.domains).unwrap(),
+            domains,
+            always,
             feed,
             routes: Arc::new(RouteTable::new(Duration::from_secs(60))),
             proxy: Arc::new(proxy),
@@ -538,6 +563,44 @@ mod tests {
         let (out, applied) = p.apply_a("www.example.com", msg.clone()).await;
         assert_eq!(out, msg);
         assert!(!applied.replaced);
+        assert_eq!(applied.decision, Decision::ProxyDown);
+    }
+
+    #[tokio::test]
+    async fn always_domains_are_rerouted_without_probing() {
+        let cfg = RerouteConfig {
+            candidate_ranges: vec![substituted("127.0.0.0/8", [127, 0, 0, 1])],
+            domains: vec![
+                "example.com".into(),
+                DomainEntry::Detailed(DetailedDomain {
+                    domain: "example.org".into(),
+                    always: true,
+                }),
+            ],
+            ..Default::default()
+        };
+        let (p, _l) = policy_with(cfg, None).await;
+
+        let msg = a_response("www.example.org", &[[127, 0, 0, 1]], 300);
+        let (out, applied) = p.apply_a("www.example.org", msg.clone()).await;
+        assert_eq!(ips(&out), [REDIRECT], "reachable, rerouted anyway");
+        assert!(applied.replaced && applied.configured);
+        assert_eq!(applied.cause, Cause::DomainConfig);
+        assert!(p.routes.get("www.example.org").is_some());
+
+        let msg = cname_response("alias.test", "cdn.example.org", &[[127, 0, 0, 1]]);
+        let (out, _) = p.apply_a("alias.test", msg).await;
+        assert_eq!(ips(&out), [REDIRECT], "matched through the CNAME target");
+
+        let msg = a_response("example.com", &[[127, 0, 0, 1]], 300);
+        let (out, applied) = p.apply_a("example.com", msg.clone()).await;
+        assert_eq!(out, msg, "a plain entry is still probed");
+        assert_eq!(applied.cause, Cause::Probed);
+
+        p.proxy.set_healthy(false);
+        let msg = a_response("example.org", &[[127, 0, 0, 1]], 300);
+        let (out, applied) = p.apply_a("example.org", msg.clone()).await;
+        assert_eq!(out, msg);
         assert_eq!(applied.decision, Decision::ProxyDown);
     }
 

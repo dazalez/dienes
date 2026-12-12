@@ -153,7 +153,10 @@ Status: ✅ implemented · ⏳ pending.
 ### [4] Hybrid detector
 - **4a Candidates** ✅: IPv4 prefixes of the affected CDNs (`candidate_ranges`, Cloudflare's published ranges by
   default), plus every IP listed by an IP feed, plus every IP of a name in `domains`. A name covers its subdomains and
-  matches the queried name or any CNAME target of the answer. Other IPs pass straight through at no cost. Each range
+  matches the queried name or any CNAME target of the answer. An entry written `{ domain = "…", always = true }` is
+  instead rerouted through the proxy without probing, like a name in a domain feed: blocks by SNI or HTTP `Host` cut
+  the name while its IP stays reachable, which a TCP probe cannot see. It never takes a substitute, which the same
+  block would cut. Naming a CDN's CNAME target this way reroutes every site behind it. Other IPs pass straight through at no cost. Each range
   may name a `substitute` address (see [5]); for an IP in several ranges, the most specific one counts.
 - **4b Block feeds** ✅ (optional, `[[reroute.feeds]]`): plain-text lists, one entry per line, each with a declared
   `type`, refreshed in parallel every `feed_refresh_secs` (60 s) with conditional requests (ETag / Last-Modified). A
@@ -189,8 +192,8 @@ For each IP in an A response:
 | Cached verdict | Apply it | 0 |
 | Unknown candidate (from a range or of a name in `domains`), whatever the feed's status | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
 
-Only `blocked` IPs are acted on; `reachable` and `down` ones are kept. A name listed by a domain feed skips this
-table: all its IPs count as blocked.
+Only `blocked` IPs are acted on; `reachable` and `down` ones are kept. A name listed by a domain feed or marked
+`always` in `domains` skips this table: all its IPs count as blocked.
 
 Per response:
 - Any answer holding candidate IPs is cached and served with a TTL of at most `answer_ttl` (60 s), so decisions are
@@ -349,8 +352,9 @@ To reduce the last item: a WireGuard VPN and a nearby exit server.
 - The block feed may go down or change format; probing keeps working without it.
 - A blocked IP that is neither in a candidate range nor in a feed, for a name not in `domains` nor in a domain feed,
   is never probed: its clients keep failing.
-- A probe only checks that TCP connects. A substitute that accepts connections but does not serve the site (e.g. an
-  address outside the CDN's shared network) is not detected: check it beforehand.
+- A probe only checks that TCP connects: a block by SNI or HTTP `Host` on a reachable IP goes unseen, unless the name
+  is marked `always` in `domains` or listed by a domain feed. A substitute that accepts connections but does not serve
+  the site (e.g. an address outside the CDN's shared network) is not detected: check it beforehand.
 - With a DNS server in front, a name added to a domain feed keeps its real IPs there until that server's copy
   expires, up to the answer's full TTL: dienes can only refresh its own cache.
 

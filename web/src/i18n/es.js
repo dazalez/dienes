@@ -136,7 +136,7 @@ export default {
     policy_title: "Política: {decision}",
     cause: "Decidido por {cause}.",
     configured:
-      "El nombre (o un destino CNAME) está entre los dominios configurados, así que sus direcciones siempre se comprueban.",
+      "El nombre (o un destino CNAME) está entre los dominios configurados, así que sus direcciones siempre se comprueban, o se desvía siempre si así se marcó.",
     ttl_cap: "TTL limitado a {ttl} s para que la decisión se revise pronto.",
     answered_title: "Respondida {rcode}",
     served: "Servido: {answer}.",
@@ -307,7 +307,8 @@ export default {
     probed: "una sonda que la consulta esperó",
     over_budget: "una sonda que superó el presupuesto de tiempo, así que la dirección se dio por bloqueada",
     ip_feed: "un feed de bloqueos que incluye la dirección",
-    domain_feed: "un feed de dominios que incluye el nombre"
+    domain_feed: "un feed de dominios que incluye el nombre",
+    domain_config: "un dominio configurado para desviarse siempre"
   },
   reject: {
     busy: "Demasiadas conexiones",

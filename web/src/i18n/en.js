@@ -135,7 +135,8 @@ export default {
     failed: "No upstream answered and there was no previous answer: SERVFAIL.",
     policy_title: "Policy: {decision}",
     cause: "Decided from {cause}.",
-    configured: "The name (or a CNAME target) is in the configured domains, so its addresses are always checked.",
+    configured:
+      "The name (or a CNAME target) is in the configured domains, so its addresses are always checked, or it is always rerouted if marked so.",
     ttl_cap: "TTL capped at {ttl} s so the decision is revisited soon.",
     answered_title: "Answered {rcode}",
     served: "Served: {answer}.",
@@ -303,7 +304,8 @@ export default {
     probed: "a probe the query waited for",
     over_budget: "a probe that outlasted the budget, so the address counted as blocked",
     ip_feed: "a block feed listing the address",
-    domain_feed: "a domain feed listing the name"
+    domain_feed: "a domain feed listing the name",
+    domain_config: "a configured domain marked to be always rerouted"
   },
   reject: {
     busy: "Too many connections",

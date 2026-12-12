@@ -149,7 +149,7 @@ default value:
 | `[server]` | Listen address, UDP readers, TCP idle timeout |
 | `[upstream]` | DoH resolvers (URL + bootstrap IPs) and timeouts |
 | `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
-| `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default, each with an optional substitute address), domains whose IPs are always candidates, probing, TTLs, and block feeds (`[[reroute.feeds]]`: URL and `type`, `ips` or `domains`) |
+| `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default, each with an optional substitute address), domains whose IPs are always candidates or that are always rerouted (`{ domain = "…", always = true }`), probing, TTLs, and block feeds (`[[reroute.feeds]]`: URL and `type`, `ips` or `domains`) |
 | `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
 | `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
 | `[admin]` | Web administration UI (served on the `[metrics]` address), query log and its size, connection log size, login lifetime |
@@ -189,9 +189,9 @@ Each step is delivered working and tested before the next one starts.
    it lists. A control probe through the proxy tells «blocked by the ISP» from «server down».
 5. [x] **Observability and packaging:** Prometheus metrics, `/healthz` and `/readyz`, a minimal non-root container
    image, and deployment examples for Docker Compose (next to gluetun) and Kubernetes.
-6. [x] **Domains and substitutes:** configured domains whose IPs are always probed, whatever their range; feeds of
-   blocked domains, always rerouted; and an optional substitute address per candidate range, answered instead of
-   rerouting through the proxy.
+6. [x] **Domains and substitutes:** configured domains whose IPs are always probed, whatever their range, or that
+   are always rerouted, for blocks by SNI or HTTP Host; feeds of blocked domains, always rerouted; and an optional
+   substitute address per candidate range, answered instead of rerouting through the proxy.
 7. [x] **Web administration:** a login-protected web UI served by dienes, with time series, an opt-in query log that
    explains how each answer was decided, the route table, forwarded connections and the detector's state.
 8. [x] **Persistence:** an optional embedded SQLite file keeps the web UI's history and the probe verdicts across

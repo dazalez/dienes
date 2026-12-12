@@ -148,9 +148,10 @@ pub struct RerouteConfig {
     /// IPv4 prefixes that may be blocked (CIDR). IPs outside them are never probed, unless
     /// their name is in `domains`.
     pub candidate_ranges: Vec<CandidateRange>,
-    /// Names whose resolved IPs are all candidates, whatever their range. A name also covers
-    /// its subdomains, and it matches the queried name or any CNAME target in the answer.
-    pub domains: Vec<String>,
+    /// Names whose resolved IPs are all candidates, whatever their range, or that are always
+    /// rerouted. A name also covers its subdomains, and it matches the queried name or any CNAME
+    /// target in the answer.
+    pub domains: Vec<DomainEntry>,
     /// Plain-text lists of currently blocked IPs or domains, combined.
     pub feeds: Vec<FeedSource>,
     pub feed_refresh_secs: u64,
@@ -206,6 +207,41 @@ impl CandidateRange {
 impl From<&str> for CandidateRange {
     fn from(range: &str) -> Self {
         Self::Plain(range.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum DomainEntry {
+    Plain(String),
+    Detailed(DetailedDomain),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetailedDomain {
+    pub domain: String,
+    /// Rerouted through the proxy without probing: blocks by SNI or `Host` cut the name, not
+    /// the address, so a TCP probe finds it reachable.
+    #[serde(default)]
+    pub always: bool,
+}
+
+impl DomainEntry {
+    pub fn domain(&self) -> &str {
+        match self {
+            Self::Plain(domain) | Self::Detailed(DetailedDomain { domain, .. }) => domain,
+        }
+    }
+
+    pub fn always(&self) -> bool {
+        matches!(self, Self::Detailed(DetailedDomain { always: true, .. }))
+    }
+}
+
+impl From<&str> for DomainEntry {
+    fn from(domain: &str) -> Self {
+        Self::Plain(domain.into())
     }
 }
 
@@ -439,6 +475,32 @@ mod tests {
     }
 
     #[test]
+    fn domains_may_be_always_rerouted() {
+        let cfg: Config = toml::from_str(
+            "[reroute]\ndomains = [\"example.com\", { domain = \"example.org\", always = true }, \
+             { domain = \"example.net\" }]\n",
+        )
+        .unwrap();
+        let entries: Vec<_> = cfg
+            .reroute
+            .domains
+            .iter()
+            .map(|d| (d.domain(), d.always()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("example.com", false),
+                ("example.org", true),
+                ("example.net", false)
+            ]
+        );
+
+        let typo = "[reroute]\ndomains = [{ domain = \"example.org\", allways = true }]\n";
+        assert!(toml::from_str::<Config>(typo).is_err());
+    }
+
+    #[test]
     fn feeds_declare_their_type() {
         let cfg: Config = toml::from_str(
             "[reroute]\ndomains = [\"example.com\"]\n\
@@ -446,7 +508,7 @@ mod tests {
              [[reroute.feeds]]\nurl = \"https://feed.example/domains.txt\"\ntype = \"domains\"\n",
         )
         .unwrap();
-        assert_eq!(cfg.reroute.domains, ["example.com"]);
+        assert_eq!(cfg.reroute.domains, [DomainEntry::from("example.com")]);
         let kinds: Vec<_> = cfg.reroute.feeds.iter().map(|f| f.kind).collect();
         assert_eq!(kinds, [FeedKind::Ips, FeedKind::Domains]);
 

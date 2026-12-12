@@ -61,9 +61,12 @@ candidate_ranges = [
   "131.0.72.0/22",
 ]
 # Names whose resolved IPs are always candidates, whatever their range. Each covers its
-# subdomains, and matches the queried name or any CNAME target in the answer.
+# subdomains, and matches the queried name or any CNAME target in the answer. An entry with
+# `always = true` is rerouted through the proxy without probing: blocks by SNI or HTTP Host cut
+# the name while its IP stays reachable, so a probe cannot see them. Beware of naming a CDN's
+# CNAME target: every site behind it would be rerouted.
 domains = []
-# domains = ["example.com"]
+# domains = ["example.com", { domain = "example.org", always = true }]
 # Ports probed on each candidate IP, at once: any of them connecting makes it reachable. A server
 # may listen on only some of them, while an ISP block cuts every port of the address.
 probe_ports = [443, 80]

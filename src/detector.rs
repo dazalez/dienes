@@ -45,6 +45,8 @@ pub enum Cause {
     IpFeed,
     /// The name is listed by a domain feed (decided by the policy, never by the detector).
     DomainFeed,
+    /// The name is in `[reroute] domains` with `always` (decided by the policy).
+    DomainConfig,
 }
 
 impl Cause {
@@ -56,6 +58,7 @@ impl Cause {
             Self::OverBudget => "over_budget",
             Self::IpFeed => "ip_feed",
             Self::DomainFeed => "domain_feed",
+            Self::DomainConfig => "domain_config",
         }
     }
 }
