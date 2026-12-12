@@ -25,9 +25,9 @@
       </n-alert>
       <n-alert v-else-if="!file.applied" type="info" :title="t('config.applying')" />
 
-      <n-card size="small">
+      <n-card size="small" class="card">
         <template #header>
-          <code>{{ file.path }}</code>
+          <code class="path" :title="file.path">{{ file.path }}</code>
         </template>
         <template #header-extra>
           <n-tag v-if="dirty" size="small" type="warning">{{ t("config.unsaved") }}</n-tag>
@@ -36,7 +36,6 @@
         <n-input
           v-model:value="text"
           type="textarea"
-          :autosize="{ minRows: 20, maxRows: 40 }"
           :readonly="!file.writable"
           :input-props="{ spellcheck: false }"
           class="editor"
@@ -138,6 +137,20 @@ async function waitUntilApplied() {
 </script>
 
 <style scoped>
+/* The card header (file name and state) and the editor fit in the viewport together. */
+.editor {
+  height: calc(100dvh - 52px);
+}
+/* One line whatever the path, so the editor height above holds. */
+.card :deep(.n-card-header__main) {
+  min-width: 0;
+}
+.path {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .editor :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13px;
