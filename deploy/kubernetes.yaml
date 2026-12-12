@@ -103,7 +103,7 @@ spec:
               mountPath: /data
       containers:
         - name: dienes
-          image: registry.example.com/dienes:0.6.0
+          image: registry.example.com/dienes:0.7.0
           args: [--config, /data/config.toml]
           # envFrom:
           #   - secretRef:
