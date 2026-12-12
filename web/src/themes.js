@@ -13,6 +13,8 @@ export const lightOverrides = {
     primaryColorSuppl: "rgba(18, 128, 122, 0.12)"
   },
   Layout: { color: "#fafafa", headerColor: "#fafafa", footerColor: "#fafafa" },
+  // The switch text is white in both states: the default off rail is too pale for it.
+  Switch: { railColor: "#757575" },
   Scrollbar: { width: "8px", height: "8px" }
 }
 
@@ -24,7 +26,8 @@ export const darkOverrides = {
     primaryColorPressed: "rgba(92, 207, 196, 0.9)",
     primaryColorSuppl: "rgba(92, 207, 196, 0.18)"
   },
-  Switch: { railColorActive: "rgb(92, 207, 196)" },
+  // The switch text is white in both states: the light primary is too pale for it.
+  Switch: { railColorActive: "rgb(18, 128, 122)", textColor: "#fff" },
   Scrollbar: { width: "8px", height: "8px" }
 }
 
