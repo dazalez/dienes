@@ -9,6 +9,9 @@
         </p>
       </div>
       <div class="table-header">
+        <n-radio-group v-model:value="range" size="small">
+          <n-radio-button v-for="r in ranges" :key="r" :value="r" :label="t(`overview.ranges.${r}`)" />
+        </n-radio-group>
         <n-switch v-model:value="live">
           <template #checked>{{ t("common.live") }}</template>
           <template #unchecked>{{ t("common.paused") }}</template>
@@ -17,9 +20,6 @@
           <template #icon><n-icon :component="RefreshOutlined" /></template>
           {{ t("common.refresh") }}
         </n-button>
-        <n-radio-group v-model:value="range" size="small">
-          <n-radio-button v-for="r in ranges" :key="r" :value="r" :label="t(`overview.ranges.${r}`)" />
-        </n-radio-group>
       </div>
     </div>
 
