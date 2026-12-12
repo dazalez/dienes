@@ -67,17 +67,17 @@ impl Default for UpstreamConfig {
             connect_timeout_ms: 1_500,
             servers: vec![
                 UpstreamServer {
-                    url: "https://cloudflare-dns.com/dns-query".into(),
+                    url: "https://dns.cloudflare.com/dns-query".into(),
                     bootstrap: vec![
                         "1.1.1.1:443".parse().unwrap(),
                         "1.0.0.1:443".parse().unwrap(),
                     ],
                 },
                 UpstreamServer {
-                    url: "https://dns.quad9.net/dns-query".into(),
+                    url: "https://dns10.quad9.net/dns-query".into(),
                     bootstrap: vec![
-                        "9.9.9.9:443".parse().unwrap(),
-                        "149.112.112.112:443".parse().unwrap(),
+                        "9.9.9.10:443".parse().unwrap(),
+                        "149.112.112.10:443".parse().unwrap(),
                     ],
                 },
             ],

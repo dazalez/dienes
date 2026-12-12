@@ -12,12 +12,12 @@ timeout_ms = 2000
 connect_timeout_ms = 1500
 
 [[upstream.servers]]
-url = "https://cloudflare-dns.com/dns-query"
+url = "https://dns.cloudflare.com/dns-query"
 bootstrap = ["1.1.1.1:443", "1.0.0.1:443"]
 
 [[upstream.servers]]
-url = "https://dns.quad9.net/dns-query"
-bootstrap = ["9.9.9.9:443", "149.112.112.112:443"]
+url = "https://dns10.quad9.net/dns-query"
+bootstrap = ["9.9.9.10:443", "149.112.112.10:443"]
 
 [cache]
 max_entries = 50000
