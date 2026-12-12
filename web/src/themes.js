@@ -7,10 +7,10 @@ const common = {
 export const lightOverrides = {
   common: {
     ...common,
-    primaryColor: "rgb(106, 106, 208)",
-    primaryColorHover: "rgba(106, 106, 208, 0.85)",
-    primaryColorPressed: "rgba(106, 106, 208, 0.85)",
-    primaryColorSuppl: "rgba(106, 106, 208, 0.12)"
+    primaryColor: "rgb(18, 128, 122)",
+    primaryColorHover: "rgba(18, 128, 122, 0.85)",
+    primaryColorPressed: "rgba(18, 128, 122, 0.85)",
+    primaryColorSuppl: "rgba(18, 128, 122, 0.12)"
   },
   Layout: { color: "#fafafa", headerColor: "#fafafa", footerColor: "#fafafa" },
   Scrollbar: { width: "8px", height: "8px" }
@@ -19,12 +19,12 @@ export const lightOverrides = {
 export const darkOverrides = {
   common: {
     ...common,
-    primaryColor: "rgb(182, 182, 242)",
-    primaryColorHover: "rgba(182, 182, 242, 0.9)",
-    primaryColorPressed: "rgba(182, 182, 242, 0.9)",
-    primaryColorSuppl: "rgba(182, 182, 242, 0.18)"
+    primaryColor: "rgb(92, 207, 196)",
+    primaryColorHover: "rgba(92, 207, 196, 0.9)",
+    primaryColorPressed: "rgba(92, 207, 196, 0.9)",
+    primaryColorSuppl: "rgba(92, 207, 196, 0.18)"
   },
-  Switch: { railColorActive: "rgb(182, 182, 242)" },
+  Switch: { railColorActive: "rgb(92, 207, 196)" },
   Scrollbar: { width: "8px", height: "8px" }
 }
 
