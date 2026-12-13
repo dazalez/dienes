@@ -204,7 +204,10 @@ const decisionIndex = (name) => data.value.decisions.indexOf(name)
 const decided = (name) => totals.value.decisions[decisionIndex(name)] ?? 0
 const changed = computed(() => decided("rerouted") + decided("substituted") + decided("filtered"))
 const perMinute = computed(() => {
-  const minutes = (data.value.points.length * data.value.step_secs) / 60
+  const { points, step_secs } = data.value
+  // The last step is still running: only the time already elapsed in it counts.
+  const elapsed = Math.min(step_secs, Math.max(0, Date.now() / 1000 - points.at(-1)?.t))
+  const minutes = points.length ? ((points.length - 1) * step_secs + elapsed) / 60 : 0
   return minutes ? count(Math.round(totals.value.queries / minutes)) : "–"
 })
 
