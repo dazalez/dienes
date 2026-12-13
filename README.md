@@ -13,7 +13,7 @@
   <a href="https://github.com/dazalez/dienes/actions/workflows/ci.yml"><img src="https://github.com/dazalez/dienes/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-12807a" alt="License: MIT"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.89%2B-12807a?logo=rust&logoColor=white" alt="Rust 1.89+"></a>
-  <a href="#roadmap"><img src="https://img.shields.io/badge/Status-early_but_functional-e0a100" alt="Status: early but functional"></a>
+  <a href="https://github.com/dazalez/dienes/releases/latest"><img src="https://img.shields.io/github/v/release/dazalez/dienes?color=12807a" alt="Latest release"></a>
 </p>
 
 <p align="center">
@@ -22,6 +22,8 @@
   <a href="Dockerfile"><img src="https://img.shields.io/badge/Docker-ready-12807a?logo=docker&logoColor=white" alt="Docker"></a>
   <a href="deploy/kubernetes.yaml"><img src="https://img.shields.io/badge/Kubernetes-ready-12807a?logo=kubernetes&logoColor=white" alt="Kubernetes"></a>
 </p>
+
+![The overview page of dienes' web UI](docs/web-overview.png)
 
 This README covers what dienes does and how to run, configure and operate it. How it works inside, component by
 component, is in [`docs/architecture.md`](docs/architecture.md).
