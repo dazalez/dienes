@@ -49,6 +49,14 @@ export function tagProps(tag, themeName) {
     : { color: { color: "transparent", textColor: color, borderColor: fade(color, 0.5) }, bordered: true }
 }
 
+/** Chart colour of a tag of `format.js`, so a series looks like the tags of what it counts. */
+export function tagColor(tag, themeVars, themeName) {
+  if (tag === "violet") return violet(themeName)
+  if (tag === "violet-outline") return fade(violet(themeName), 0.5)
+  if (tag === "default") return chartInk[themeName === "dark" ? "dark" : "light"].other
+  return themeVars[`${tag}Color`]
+}
+
 export const chartInk = {
   light: { surface: "#ffffff", text: "#191919", secondary: "#666666", grid: "#e7e7e7", axis: "#c2c2c2", other: "#9c9c9c" },
   dark: { surface: "#18181c", text: "#efefef", secondary: "#9c9c9c", grid: "#303030", axis: "#474747", other: "#666666" }

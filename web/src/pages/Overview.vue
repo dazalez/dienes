@@ -232,12 +232,14 @@ const statusItems = computed(() => {
 // Answers the policy left as they were dwarf the rest; this chart shows what it did.
 const changedDecisions = ["kept", "filtered", "substituted", "rerouted", "proxy_down", "suppressed"]
 const labelsOf = (names, info) => Object.fromEntries(names.map((name) => [name, info(name).label]))
+const colorsOf = (names, info) => names.map((name) => theme.value.tagColor(info(name).tag))
 
 const pathsChart = computed(() =>
   stackedOption(theme.value, {
     points: data.value.points,
     names: data.value.paths,
     labels: labelsOf(data.value.paths, path),
+    colors: colorsOf(data.value.paths, path),
     value: (p, i) => p.paths[i],
     formatter: (v) => count(v)
   })
@@ -247,6 +249,7 @@ const decisionsChart = computed(() =>
     points: data.value.points,
     names: changedDecisions,
     labels: labelsOf(changedDecisions, decision),
+    colors: colorsOf(changedDecisions, decision),
     value: (p, i) => p.decisions[decisionIndex(changedDecisions[i])],
     kind: "bar",
     formatter: (v) => count(v)

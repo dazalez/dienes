@@ -3,15 +3,21 @@ import { BarChart, LineChart, PieChart } from "echarts/charts"
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components"
 import { use } from "echarts/core"
 import { CanvasRenderer } from "echarts/renderers"
+import { useThemeVars } from "naive-ui"
 import { computed } from "vue"
 import { useThemeStore } from "@/stores/theme"
-import { chartInk, series } from "@/themes"
+import { chartInk, series, tagColor } from "@/themes"
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, LegendComponent, TooltipComponent])
 
 export function useChartTheme() {
   const theme = useThemeStore()
-  return computed(() => ({ colors: series[theme.name], ink: chartInk[theme.name] }))
+  const vars = useThemeVars()
+  return computed(() => ({
+    colors: series[theme.name],
+    ink: chartInk[theme.name],
+    tagColor: (tag) => tagColor(tag, vars.value, theme.name)
+  }))
 }
 
 function base({ ink }, valueFormatter) {
@@ -40,8 +46,11 @@ function base({ ink }, valueFormatter) {
   }
 }
 
-/** One series per name; `value(point, i)` gives the i-th series' value at a point. */
-export function stackedOption(theme, { points, names, labels, value, kind = "line", formatter }) {
+/**
+ * One series per name; `value(point, i)` gives the i-th series' value at a point. `colors`, one per
+ * name, replaces the categorical slots.
+ */
+export function stackedOption(theme, { points, names, labels, colors, value, kind = "line", formatter }) {
   const option = base(theme, formatter)
   // Series that stay at zero would draw their line over the total; the colour still follows the
   // series' slot, never its position among those shown.
@@ -50,7 +59,7 @@ export function stackedOption(theme, { points, names, labels, value, kind = "lin
     name: labels?.[name] ?? name,
     type: kind,
     stack: "total",
-    color: theme.colors[i],
+    color: colors?.[i] ?? theme.colors[i],
     showSymbol: false,
     symbolSize: 8,
     lineStyle: { width: 2 },
