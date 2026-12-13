@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::task::{Context as TaskContext, Poll, ready};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tracing::{debug, info};
 
 use crate::config::ForwarderConfig;
@@ -131,11 +133,17 @@ impl Forwarder {
 }
 
 async fn accept(listener: TcpListener, protocol: Protocol, shared: Arc<Shared>) {
+    // Dropped with the forwarder when a configuration is applied, which cuts every tunnel.
+    let mut connections = JoinSet::new();
     loop {
-        match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            Some(_) = connections.join_next() => continue,
+        };
+        match accepted {
             Ok((client, peer)) => {
                 let shared = shared.clone();
-                tokio::spawn(async move {
+                connections.spawn(async move {
                     let Ok(_permit) = shared.permits.try_acquire() else {
                         shared.rejected(peer.ip(), protocol, None, Reject::Busy);
                         return;
@@ -179,29 +187,41 @@ async fn forward(
         }
     };
     METRICS.forward_started(protocol);
-    let logged = shared.stats.as_ref().map(|stats| {
-        (
-            stats,
-            stats.connection_opened(peer, protocol, &name, target),
-        )
-    });
-    METRICS.forwarded_bytes(head.len() as u64, early.len() as u64);
-    let mut client = Counted::new(client, Direction::ToServer);
-    let mut upstream = Counted::new(upstream, Direction::ToClient);
-    let copied = async {
-        upstream.write_all(&head).await?;
-        client.write_all(&early).await?;
-        tokio::io::copy_bidirectional(&mut client, &mut upstream).await
-    }
-    .await;
-    METRICS.forward_ended();
-    if let Some((stats, id)) = logged {
-        let to_server = head.len() as u64 + client.read;
-        let to_client = early.len() as u64 + upstream.read;
-        stats.connection_closed(id, to_server, to_client);
-    }
-    copied?;
+    let open = OpenTunnel {
+        carried: Arc::default(),
+        logged: shared.stats.clone().map(|stats| {
+            let id = stats.connection_opened(peer, protocol, &name, target);
+            (stats, id)
+        }),
+    };
+    open.carried.add(Direction::ToServer, head.len() as u64);
+    open.carried.add(Direction::ToClient, early.len() as u64);
+    let mut client = Counted::new(client, Direction::ToServer, open.carried.clone());
+    let mut upstream = Counted::new(upstream, Direction::ToClient, open.carried.clone());
+    upstream.write_all(&head).await?;
+    client.write_all(&early).await?;
+    tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
     Ok(())
+}
+
+/// A tunnel counts as open until this is dropped: when it ends, or when its task is aborted.
+struct OpenTunnel {
+    carried: Arc<Carried>,
+    logged: Option<(Arc<Stats>, u64)>,
+}
+
+impl Drop for OpenTunnel {
+    fn drop(&mut self) {
+        METRICS.forward_ended();
+        if let Some((stats, id)) = &self.logged {
+            let carried = &self.carried;
+            stats.connection_closed(
+                *id,
+                carried.to_server.load(Relaxed),
+                carried.to_client.load(Relaxed),
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -210,21 +230,41 @@ enum Direction {
     ToClient,
 }
 
-/// Adds what is read from `inner` to the forwarded bytes as it flows: a long tunnel shows up
-/// while it is open, and one that ends in an error (a reset is common) still counts what it
-/// carried.
+#[derive(Default)]
+struct Carried {
+    to_server: AtomicU64,
+    to_client: AtomicU64,
+}
+
+impl Carried {
+    fn add(&self, direction: Direction, n: u64) {
+        match direction {
+            Direction::ToServer => {
+                self.to_server.fetch_add(n, Relaxed);
+                METRICS.forwarded_bytes(n, 0);
+            }
+            Direction::ToClient => {
+                self.to_client.fetch_add(n, Relaxed);
+                METRICS.forwarded_bytes(0, n);
+            }
+        }
+    }
+}
+
+/// Counts what is read from `inner` as it flows: a long tunnel shows up while it is open, and
+/// one that ends in an error (a reset is common) still counts what it carried.
 struct Counted<S> {
     inner: S,
     direction: Direction,
-    read: u64,
+    carried: Arc<Carried>,
 }
 
 impl<S> Counted<S> {
-    fn new(inner: S, direction: Direction) -> Self {
+    fn new(inner: S, direction: Direction, carried: Arc<Carried>) -> Self {
         Self {
             inner,
             direction,
-            read: 0,
+            carried,
         }
     }
 }
@@ -238,11 +278,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
         let before = buf.filled().len();
         ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
         let n = (buf.filled().len() - before) as u64;
-        self.read += n;
-        match self.direction {
-            Direction::ToServer => METRICS.forwarded_bytes(n, 0),
-            Direction::ToClient => METRICS.forwarded_bytes(0, n),
-        }
+        self.carried.add(self.direction, n);
         Poll::Ready(Ok(()))
     }
 }
@@ -355,10 +391,11 @@ mod tests {
     #[tokio::test]
     async fn counts_bytes_as_they_are_read_even_if_the_stream_then_fails() {
         let failing = (&b"hello"[..]).chain(Failing);
-        let mut counted = Counted::new(failing, Direction::ToClient);
+        let carried = Arc::new(Carried::default());
+        let mut counted = Counted::new(failing, Direction::ToClient, carried.clone());
         let mut out = Vec::new();
         assert!(counted.read_to_end(&mut out).await.is_err());
-        assert_eq!(counted.read, 5);
+        assert_eq!(carried.to_client.load(Relaxed), 5);
     }
 
     struct Failing;
@@ -399,6 +436,7 @@ mod tests {
         Arc<RouteTable>,
         Arc<std::sync::atomic::AtomicUsize>,
         Arc<Stats>,
+        tokio::task::JoinHandle<()>,
     ) {
         let (proxy_addr, tunnels) = fake_proxy(None).await;
         let proxy = Arc::new(Proxy::new(
@@ -422,8 +460,8 @@ mod tests {
         f.shared.tls_port = backend_port;
         f.shared.http_port = backend_port;
         let addrs = (f.https_addr(), f.http_addr());
-        tokio::spawn(f.serve());
-        (addrs.0, addrs.1, routes, tunnels, stats)
+        let serving = tokio::spawn(f.serve());
+        (addrs.0, addrs.1, routes, tunnels, stats, serving)
     }
 
     async fn roundtrip(addr: SocketAddr, payload: &[u8]) -> Vec<u8> {
@@ -442,7 +480,7 @@ mod tests {
     async fn forwards_tls_to_the_routed_ip() {
         let hello = client_hello("www.example.test");
         let backend = backend(hello.len()).await;
-        let (https, _, routes, tunnels, stats) = forwarder(backend.port()).await;
+        let (https, _, routes, tunnels, stats, _) = forwarder(backend.port()).await;
         routes.insert(
             "www.example.test",
             &[Ipv4Addr::new(127, 0, 0, 3), Ipv4Addr::LOCALHOST],
@@ -480,10 +518,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopping_the_forwarder_cuts_open_tunnels() {
+        let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = held.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _connection = held.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let (https, _, routes, _, stats, serving) = forwarder(backend.port()).await;
+        routes.insert("www.example.test", &[Ipv4Addr::LOCALHOST]);
+        let mut client = TcpStream::connect(https).await.unwrap();
+        client
+            .write_all(&client_hello("www.example.test"))
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if !stats.connections().active.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(stats.connections().active.len(), 1);
+
+        serving.abort();
+        let mut buf = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .expect("the tunnel was not cut");
+        assert!(matches!(read, Ok(0) | Err(_)));
+        let connections = stats.connections();
+        assert!(connections.active.is_empty());
+        assert_eq!(connections.recent[0].state, "closed");
+    }
+
+    #[tokio::test]
     async fn refuses_domains_that_are_not_rerouted() {
         let hello = client_hello("other.example.test");
         let backend = backend(hello.len()).await;
-        let (https, _, routes, tunnels, stats) = forwarder(backend.port()).await;
+        let (https, _, routes, tunnels, stats, _) = forwarder(backend.port()).await;
         routes.insert("www.example.test", &[Ipv4Addr::LOCALHOST]);
 
         assert!(roundtrip(https, &hello).await.is_empty());
