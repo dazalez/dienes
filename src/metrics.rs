@@ -51,27 +51,29 @@ pub const BUCKETS: [f64; 12] = [
     0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 1.0,
 ];
 
+/// The count is the sum of the buckets, not a counter of its own: read separately, the two
+/// would disagree while answers are being recorded.
 struct Histogram {
-    buckets: [AtomicU64; BUCKETS.len()],
-    count: AtomicU64,
+    /// One per bound, then one for what is above the last.
+    buckets: [AtomicU64; BUCKETS.len() + 1],
     sum_nanos: AtomicU64,
 }
 
 impl Histogram {
     const fn new() -> Self {
         Self {
-            buckets: [const { AtomicU64::new(0) }; BUCKETS.len()],
-            count: AtomicU64::new(0),
+            buckets: [const { AtomicU64::new(0) }; BUCKETS.len() + 1],
             sum_nanos: AtomicU64::new(0),
         }
     }
 
     fn observe(&self, elapsed: Duration) {
         let secs = elapsed.as_secs_f64();
-        if let Some(i) = BUCKETS.iter().position(|&le| secs <= le) {
-            self.buckets[i].fetch_add(1, Relaxed);
-        }
-        self.count.fetch_add(1, Relaxed);
+        let i = BUCKETS
+            .iter()
+            .position(|&le| secs <= le)
+            .unwrap_or(BUCKETS.len());
+        self.buckets[i].fetch_add(1, Relaxed);
         self.sum_nanos.fetch_add(
             u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
             Relaxed,
@@ -222,13 +224,9 @@ impl Metrics {
             *count = atomic.load(Relaxed);
         }
         for h in &self.dns_duration {
-            let mut bucketed = 0;
             for (count, bucket) in c.latency.iter_mut().zip(&h.buckets) {
-                let n = bucket.load(Relaxed);
-                *count += n;
-                bucketed += n;
+                *count += bucket.load(Relaxed);
             }
-            c.latency[BUCKETS.len()] += h.count.load(Relaxed).saturating_sub(bucketed);
             c.latency_sum_nanos += h.sum_nanos.load(Relaxed);
         }
         c.upstream_failures = self.upstream_failures.load(Relaxed);
@@ -347,7 +345,7 @@ impl Metrics {
                     "dienes_dns_duration_seconds_bucket{{path=\"{name}\",le=\"{le}\"}} {cumulative}"
                 );
             }
-            let count = h.count.load(Relaxed);
+            let count = cumulative + h.buckets[BUCKETS.len()].load(Relaxed);
             let sum = h.sum_nanos.load(Relaxed) as f64 / 1e9;
             let _ = writeln!(
                 o,
