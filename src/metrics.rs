@@ -281,8 +281,11 @@ impl Metrics {
         self.forward_active.fetch_add(1, Relaxed);
     }
 
-    pub fn forward_ended(&self, to_server: u64, to_client: u64) {
+    pub fn forward_ended(&self) {
         self.forward_active.fetch_sub(1, Relaxed);
+    }
+
+    pub fn forwarded_bytes(&self, to_server: u64, to_client: u64) {
         self.forwarded_bytes[0].fetch_add(to_server, Relaxed);
         self.forwarded_bytes[1].fetch_add(to_client, Relaxed);
     }
@@ -452,7 +455,7 @@ impl Metrics {
             o,
             "dienes_forwarded_bytes_total",
             "counter",
-            "Bytes carried by finished tunnels, by direction.",
+            "Bytes carried by tunnels, open or finished, by direction.",
         );
         for (i, direction) in ["to_server", "to_client"].iter().enumerate() {
             let _ = writeln!(
@@ -583,7 +586,8 @@ mod tests {
     fn every_sample_line_belongs_to_a_declared_metric() {
         let m = Metrics::new();
         m.forward_started(Protocol::Tls);
-        m.forward_ended(10, 20);
+        m.forwarded_bytes(10, 20);
+        m.forward_ended();
         let text = m.render();
         let declared: Vec<&str> = text
             .lines()

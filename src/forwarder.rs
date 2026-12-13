@@ -1,9 +1,11 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tracing::{debug, info};
@@ -164,7 +166,7 @@ async fn forward(
     shared: &Shared,
 ) -> Result<()> {
     let Tunnel {
-        mut upstream,
+        upstream,
         head,
         early,
         name,
@@ -183,23 +185,87 @@ async fn forward(
             stats.connection_opened(peer, protocol, &name, target),
         )
     });
+    METRICS.forwarded_bytes(head.len() as u64, early.len() as u64);
+    let mut client = Counted::new(client, Direction::ToServer);
+    let mut upstream = Counted::new(upstream, Direction::ToClient);
     let copied = async {
         upstream.write_all(&head).await?;
         client.write_all(&early).await?;
         tokio::io::copy_bidirectional(&mut client, &mut upstream).await
     }
     .await;
-    let (to_server, to_client) = copied.as_ref().map_or((0, 0), |&counts| counts);
-    let (to_server, to_client) = (
-        to_server + head.len() as u64,
-        to_client + early.len() as u64,
-    );
-    METRICS.forward_ended(to_server, to_client);
+    METRICS.forward_ended();
     if let Some((stats, id)) = logged {
+        let to_server = head.len() as u64 + client.read;
+        let to_client = early.len() as u64 + upstream.read;
         stats.connection_closed(id, to_server, to_client);
     }
     copied?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    ToServer,
+    ToClient,
+}
+
+/// Adds what is read from `inner` to the forwarded bytes as it flows: a long tunnel shows up
+/// while it is open, and one that ends in an error (a reset is common) still counts what it
+/// carried.
+struct Counted<S> {
+    inner: S,
+    direction: Direction,
+    read: u64,
+}
+
+impl<S> Counted<S> {
+    fn new(inner: S, direction: Direction) -> Self {
+        Self {
+            inner,
+            direction,
+            read: 0,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        let n = (buf.filled().len() - before) as u64;
+        self.read += n;
+        match self.direction {
+            Direction::ToServer => METRICS.forwarded_bytes(n, 0),
+            Direction::ToClient => METRICS.forwarded_bytes(0, n),
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 /// Reads the destination and opens the tunnel.
@@ -285,6 +351,27 @@ mod tests {
     use super::*;
     use crate::proxy::testutil::fake_proxy;
     use crate::sniff::testutil::client_hello;
+
+    #[tokio::test]
+    async fn counts_bytes_as_they_are_read_even_if_the_stream_then_fails() {
+        let failing = (&b"hello"[..]).chain(Failing);
+        let mut counted = Counted::new(failing, Direction::ToClient);
+        let mut out = Vec::new();
+        assert!(counted.read_to_end(&mut out).await.is_err());
+        assert_eq!(counted.read, 5);
+    }
+
+    struct Failing;
+
+    impl AsyncRead for Failing {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut TaskContext<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+        }
+    }
 
     /// Server that reads the first `expect` bytes, answers them back prefixed with "seen:".
     async fn backend(expect: usize) -> SocketAddr {

@@ -68,7 +68,7 @@ export default {
       tunnels_caption: "{rejected} rejected · {open} open now",
       tunnels_help: "Connections to rerouted domains carried through the proxy by the forwarder.",
       traffic: "Proxied traffic",
-      traffic_help: "Bytes carried by tunnels that finished in the period.",
+      traffic_help: "Bytes the tunnels carried in the period, including those still open.",
       probes: "Probes",
       probes_caption: "{blocked} blocked · {reachable} reachable · {down} down",
       probes_help: "TCP connection tests to candidate addresses, by verdict.",
