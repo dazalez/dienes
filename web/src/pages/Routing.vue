@@ -102,7 +102,8 @@ const recentColumns = computed(() => [
   {
     title: col("result"),
     key: "state",
-    width: 240,
+    // The longest rejection reason, in English, needs 267px.
+    width: 280,
     render: (c) => {
       if (c.state !== "rejected") return tag("success", t("routing.closed_after", { time: duration(c.duration_ms / 1000) }))
       const reason = rejectReason(c.reason)
