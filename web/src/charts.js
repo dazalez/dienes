@@ -67,8 +67,6 @@ export function stackedOption(theme, { points, span, names, labels, colors, valu
     symbolSize: 8,
     lineStyle: { width: 2 },
     areaStyle: kind === "line" ? { opacity: 0.25 } : undefined,
-    // A 2px surface gap between stacked segments.
-    itemStyle: kind === "bar" ? { borderColor: theme.ink.surface, borderWidth: 1 } : undefined,
     barMaxWidth: 16,
     emphasis: { focus: "series" },
     data: points.map((p) => [p.t * 1000, value(p, i)])
