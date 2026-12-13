@@ -87,7 +87,7 @@ export default {
     tops_off_title: "Las listas de más consultados están desactivadas",
     tops_off:
       "Las listas de dominios y clientes más frecuentes necesitan el registro de consultas, desactivado por defecto porque las consultas DNS son privadas. Actívalo con <code>query_log = true</code> en la sección <code>[web]</code>.",
-    tops_window: "Las listas cubren los últimos {time} (como mucho 24 h).",
+    tops_window: "Los rankings abarcan solo los últimos {time}: guardan como mucho 24 h.",
     top_domains: "Dominios más consultados",
     top_changed: "Dominios más cambiados",
     top_clients: "Clientes más activos",

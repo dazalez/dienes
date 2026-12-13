@@ -142,7 +142,7 @@
         <span v-html="t('overview.tops_off')" />
       </n-alert>
       <template v-else>
-        <n-text depth="3">{{ t("overview.tops_window", { time: duration(data.tops.window_secs) }) }}</n-text>
+        <n-text v-if="topsShort" depth="3">{{ t("overview.tops_window", { time: duration(data.tops.window_secs) }) }}</n-text>
         <n-grid cols="1 m:2 l:4" responsive="screen" :x-gap="16" :y-gap="16">
           <n-gi><TopList :title="t('overview.top_domains')" :items="data.tops.domains" /></n-gi>
           <n-gi><TopList :title="t('overview.top_changed')" :items="data.tops.affected" /></n-gi>
@@ -200,6 +200,8 @@ watch(range, (value) => {
 
 // Recomputed with every fetch, since it reads `data`.
 const span = computed(() => data.value && [Date.now() - rangeMs[range.value], Date.now()])
+// Top lists are counted in 10-minute buckets, so a full range can fall short by up to one.
+const topsShort = computed(() => data.value.tops.window_secs * 1000 + 600_000 < rangeMs[range.value])
 const totals = computed(() => data.value.totals)
 const byPath = (name) => totals.value.paths[data.value.paths.indexOf(name)] ?? 0
 const decisionIndex = (name) => data.value.decisions.indexOf(name)

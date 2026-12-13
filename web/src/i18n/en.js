@@ -87,7 +87,7 @@ export default {
     tops_off_title: "Top lists are off",
     tops_off:
       "Lists of the most queried domains and clients need the query log, which is off by default because DNS queries are private. Enable it with <code>query_log = true</code> in the <code>[web]</code> section.",
-    tops_window: "Top lists cover the last {time} (at most 24 h).",
+    tops_window: "Top lists only cover the last {time}: they keep at most 24 h.",
     top_domains: "Top domains",
     top_changed: "Top changed domains",
     top_clients: "Top clients",
