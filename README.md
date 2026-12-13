@@ -249,6 +249,7 @@ reverse proxy.
 ## Limitations
 
 - Only HTTP/HTTPS (80/443) is rerouted; other ports or protocols to blocked IPs keep failing.
+- Connections to a literal IP address, including HTTP redirects to one, involve no DNS query and are not rerouted.
 - IPv4 only: on IPv6 networks, AAAA answers for non-rerouted domains pass through unchecked.
 - Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes. dienes
   answers NXDOMAIN to `use-application-dns.net` so Firefox disables its built-in DoH, also behind a DNS server in
