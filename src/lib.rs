@@ -34,6 +34,7 @@ use crate::config::Config;
 use crate::events::Recorder;
 use crate::feed::Feed;
 use crate::forwarder::Forwarder;
+use crate::metrics::METRICS;
 use crate::policy::Policy;
 use crate::proxy::Proxy;
 use crate::reload::ConfigFile;
@@ -129,6 +130,13 @@ pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
         resolver = resolver.with_recorder(recorder);
     }
     let resolver = Arc::new(resolver);
+    // The gauges are process-wide: what a previous configuration set must not linger.
+    if proxy.is_none() {
+        METRICS.set_proxy_healthy(false);
+    }
+    if feed.is_none() {
+        METRICS.set_feed_status(0);
+    }
     let admin = match cfg.http.enabled {
         true => Some(Admin::bind(cfg.http.listen).await?),
         false => None,
