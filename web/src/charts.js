@@ -20,7 +20,8 @@ export function useChartTheme() {
   }))
 }
 
-function base({ ink }, valueFormatter) {
+/** `span`: [from, to] in ms, so the axis covers the whole range even where there are no points. */
+function base({ ink }, valueFormatter, span) {
   return {
     backgroundColor: "transparent",
     textStyle: { fontFamily: "'Inter Variable', Inter, system-ui, sans-serif", color: ink.secondary },
@@ -33,6 +34,8 @@ function base({ ink }, valueFormatter) {
     },
     xAxis: {
       type: "time",
+      min: span?.[0],
+      max: span?.[1],
       axisLine: { lineStyle: { color: ink.axis } },
       axisTick: { show: false },
       axisLabel: { color: ink.secondary, hideOverlap: true },
@@ -50,8 +53,8 @@ function base({ ink }, valueFormatter) {
  * One series per name; `value(point, i)` gives the i-th series' value at a point. `colors`, one per
  * name, replaces the categorical slots.
  */
-export function stackedOption(theme, { points, names, labels, colors, value, kind = "line", formatter }) {
-  const option = base(theme, formatter)
+export function stackedOption(theme, { points, span, names, labels, colors, value, kind = "line", formatter }) {
+  const option = base(theme, formatter, span)
   // Series that stay at zero would draw their line over the total; the colour still follows the
   // series' slot, never its position among those shown.
   const shown = names.map((name, i) => [name, i]).filter(([, i]) => points.some((p) => value(p, i) > 0))
@@ -73,8 +76,8 @@ export function stackedOption(theme, { points, names, labels, colors, value, kin
   return option
 }
 
-export function linesOption(theme, { points, lines, formatter }) {
-  const option = base(theme, formatter)
+export function linesOption(theme, { points, span, lines, formatter }) {
+  const option = base(theme, formatter, span)
   option.series = lines.map(({ name, value }, i) => ({
     name,
     type: "line",
@@ -88,8 +91,8 @@ export function linesOption(theme, { points, lines, formatter }) {
   return option
 }
 
-export function barsOption(theme, { points, name, value, formatter }) {
-  const option = base(theme, formatter)
+export function barsOption(theme, { points, span, name, value, formatter }) {
+  const option = base(theme, formatter, span)
   option.legend = { show: false }
   option.grid.top = 16
   option.series = [

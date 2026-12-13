@@ -173,6 +173,7 @@ import { t } from "@/i18n"
 import { usePolling } from "@/polling"
 
 const ranges = ["1h", "24h", "7d", "30d"]
+const rangeMs = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 }
 const range = ref(localStorage.getItem("dienes-range") ?? "24h")
 const data = ref(null)
 const status = ref(null)
@@ -195,6 +196,8 @@ watch(range, (value) => {
   refresh()
 })
 
+// Recomputed with every fetch, since it reads `data`.
+const span = computed(() => data.value && [Date.now() - rangeMs[range.value], Date.now()])
 const totals = computed(() => data.value.totals)
 const byPath = (name) => totals.value.paths[data.value.paths.indexOf(name)] ?? 0
 const decisionIndex = (name) => data.value.decisions.indexOf(name)
@@ -237,6 +240,7 @@ const colorsOf = (names, info) => names.map((name) => theme.value.tagColor(info(
 const pathsChart = computed(() =>
   stackedOption(theme.value, {
     points: data.value.points,
+    span: span.value,
     names: data.value.paths,
     labels: labelsOf(data.value.paths, path),
     colors: colorsOf(data.value.paths, path),
@@ -247,6 +251,7 @@ const pathsChart = computed(() =>
 const decisionsChart = computed(() =>
   stackedOption(theme.value, {
     points: data.value.points,
+    span: span.value,
     names: changedDecisions,
     labels: labelsOf(changedDecisions, decision),
     colors: colorsOf(changedDecisions, decision),
@@ -258,6 +263,7 @@ const decisionsChart = computed(() =>
 const latencyChart = computed(() =>
   linesOption(theme.value, {
     points: data.value.points,
+    span: span.value,
     lines: [
       { name: t("overview.charts.mean"), value: (p) => p.mean_ms },
       { name: "p95", value: (p) => p.p95_ms }
@@ -268,6 +274,7 @@ const latencyChart = computed(() =>
 const trafficChart = computed(() =>
   barsOption(theme.value, {
     points: data.value.points,
+    span: span.value,
     name: t("overview.charts.traffic"),
     value: (p) => p.bytes,
     formatter: (v) => bytes(v)
