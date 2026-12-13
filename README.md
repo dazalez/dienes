@@ -219,8 +219,8 @@ With `[http] enabled` (the default), port 9153 serves:
 With `[web] enabled = true`, the same port also serves a web UI in English and Spanish, behind a login with the
 `DIENES_ADMIN_*` variables:
 
-- **Overview:** queries, cache hits, latency (mean and p95), answers the policy changed, tunnels and proxied traffic,
-  over the last hour, 24 hours, 7 or 30 days; proxy and block feed status.
+- **Overview:** queries, cache hits, latency (mean and p95), answers the policy changed (filtered, substituted or
+  rerouted), tunnels and proxied traffic, over the last hour, 24 hours, 7 or 30 days; proxy and block feed status.
 - **Queries:** every answered query with the path it took through dienes: cache or upstream (and which one), what
   the policy did (kept, filtered, substituted, rerouted…) and why (a feed, a probe, a cached verdict…); and the top
   names, clients and types.

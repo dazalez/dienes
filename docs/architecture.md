@@ -155,9 +155,9 @@ Nothing it shows costs the DNS path anything it has to wait for:
 - **Query log** (`[web] query_log`, off by default): each answer, the fast path included, pushes a fixed-size event
   (question, client, path, decision and cause, upstream and its time, up to four answer addresses) into a bounded
   queue with `try_send`: no waiting and no allocation; when the queue is full the event is dropped and counted. A
-  background task keeps the last `query_log_capacity` queries and counts names, changed names, clients and types in
-  10-minute buckets for the top lists (24 h, at most 2 000 names per bucket). Measured: a cache hit takes +0.2 µs
-  with it on (~0.3 µs → ~0.5 µs inside dienes).
+  background task keeps the last `query_log_capacity` queries and counts names, changed names (answers filtered,
+  substituted or rerouted), clients and types in 10-minute buckets for the top lists (24 h, at most 2 000 names per
+  bucket). Measured: a cache hit takes +0.2 µs with it on (~0.3 µs → ~0.5 µs inside dienes).
 - **Connections:** the forwarder records open tunnels and, once closed or rejected, the last
   `connection_log_capacity` of them.
 - **State:** the route table, the cached verdicts, each feed list (freshness, entries, last error) and the proxy are
