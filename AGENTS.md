@@ -6,7 +6,7 @@ Guidance for AI coding agents (and humans) working on dienes.
 
 dienes is a DNS server that detects IPs blocked by the ISP and reroutes only that traffic through an HTTP `CONNECT`
 proxy, via a built-in SNI/Host forwarder. Read [`docs/architecture.md`](docs/architecture.md) before changing
-behaviour: it is the source of truth for components, policy and limitations.
+behaviour: it is the source of truth for components and policy.
 
 This is a **public, self-contained** project that anyone can run in their homelab.
 
@@ -52,6 +52,7 @@ cargo test -- --ignored                     # end-to-end tests against real reso
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cd web && npm ci && npm run build           # admin UI, embedded by the next cargo build
+cd web && npm run dev                       # UI dev server, /api proxied to a dienes on 127.0.0.1:9153
 ```
 
 Building needs stable Rust (see `rust-version` in `Cargo.toml`) and a C compiler.
@@ -105,5 +106,13 @@ Run `cargo test -- --ignored` when touching resolution, caching, upstreams or th
   one commit (`bump version to X.Y.Z`).
 
 ### Documentation
-- When a component changes status or behaviour, update its section and status marker (✅/⏳) in
-  `docs/architecture.md` and the roadmap in `README.md`.
+Each fact lives in one place; link to it instead of repeating it:
+- `README.md`: purpose, requirements, deployment and network integration, configuration overview and environment
+  variables, metrics and web UI from the user's side, limitations, roadmap.
+- `docs/architecture.md`: internals, component by component, with their status markers (✅/⏳); stack; latency.
+- `docs/request-flow.svg`: the path of a query through the resolver, the policy and the forwarder.
+- `config.example.toml`: every option, its default and what it does.
+- `AGENTS.md`: layout, commands and rules for contributors.
+
+When a component changes status or behaviour, update its section and status marker in `docs/architecture.md`, the
+request flow diagram if the path changes, and the roadmap and limitations in `README.md`.

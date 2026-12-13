@@ -22,17 +22,17 @@
   <a href="deploy/kubernetes.yaml"><img src="https://img.shields.io/badge/Kubernetes-ready-12807a?logo=kubernetes&logoColor=white" alt="Kubernetes"></a>
 </p>
 
-> **Status:** early but functional. Resolution, block detection (probes, configured domains and optional public
-> feeds of IPs or domains), rerouting through the proxy or to substitute addresses, metrics, a web administration UI
-> (with optional SQLite persistence and configuration editing) and packaging are in place. See the
-> [roadmap](#roadmap).
+This README covers what dienes does and how to run, configure and operate it. How it works inside, component by
+component, is in [`docs/architecture.md`](docs/architecture.md).
 
 ## Why
 
 Some ISPs block websites **by IP address**. In Spain, for example, ISPs block IPs of shared CDNs such as Cloudflare
 during LaLiga football matches, taking down thousands of unrelated websites that share those IPs.
 
-Changing your DNS does not help: Cloudflare or Quad9 return the correct IP, but the ISP drops the traffic to it.
+Changing your DNS does not help: Cloudflare or Quad9 return the correct IP, but the ISP drops the traffic to it. That
+specific traffic has to leave through another path, without rerouting everything else and without configuring every
+device.
 
 ## How it works
 
@@ -47,27 +47,26 @@ client ──TLS :443──> dienes (reads SNI) ──CONNECT──> HTTP proxy 
 ```
 
 1. dienes resolves over DoH (it never uses the ISP's DNS) and checks whether the resulting IPs are blocked from your
-   connection.
+   connection: with public feeds of blocked IPs, configured domains and quick TCP probes.
 2. If they are, it answers with its own IP, or with a reachable substitute address configured for their range
-   (CDNs such as Cloudflare serve any of their sites on any of their addresses).
+   (anycast CDNs such as Cloudflare serve any of their sites on any of their addresses).
 3. The client connects to dienes, which reads the domain from the TLS handshake (SNI) or the `Host` header and
    forwards the connection, **without decrypting it**, through an HTTP `CONNECT` proxy with an unblocked exit (for
    example [gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on`).
 
-The full path of a query, from the cache to the policy and a rerouted connection:
-
-![How a DNS query moves through dienes](docs/request-flow.svg)
-
-The usual setup is to make dienes the **upstream of the DNS server you already run** (AdGuard Home, Pi-hole…): you
-keep your filtering and, if dienes goes down, your DNS falls back to its fallback resolvers. Full details in
-[`docs/architecture.md`](docs/architecture.md).
+No router control and no client software are needed: clients only have to use dienes as their DNS, directly or
+through the DNS server you already run. The full path of a query is drawn in the
+[request flow](docs/architecture.md#request-flow).
 
 ## Requirements
 
-- A dedicated LAN IP with UDP/TCP 53 and TCP 80/443 free.
-- Direct Internet access through the ISP (dienes must **not** run behind the VPN).
-- An HTTP `CONNECT` proxy with an unblocked exit, reachable from dienes.
-- An IPv4 network.
+| Requirement | Details |
+|---|---|
+| Dedicated LAN IP | Clients connect to it on TCP 80/443 when a domain is rerouted (`answer_ip`); those ports cannot be shared with another service (e.g. an ingress) |
+| Ports | UDP/TCP 53 (DNS), TCP 80/443 (forwarder), TCP 9153 (metrics and web UI, optional) |
+| Direct Internet access through the ISP | For the DoH upstream, the feeds and the probes. dienes must **not** run behind the VPN: probes must see what clients see |
+| HTTP `CONNECT` proxy | Reachable from dienes, with an unblocked exit; optional Basic authentication |
+| IPv4 network | IPv6 is not handled (see [Limitations](#limitations)) |
 
 ## Build and run
 
@@ -78,71 +77,78 @@ cargo build --release
 ./target/release/dienes --config config.example.toml
 ```
 
-Without `--config` (or the `DIENES_CONFIG` variable) dienes uses the defaults and listens on `0.0.0.0:53`, which
-requires privileges for ports below 1024. To try it unprivileged, set `listen` to `127.0.0.1:5353`:
+The configuration file comes from `--config PATH` (or `-c`) or the `DIENES_CONFIG` variable. Without one, dienes uses
+the defaults and listens on `0.0.0.0:53`, which requires privileges for ports below 1024. To try it unprivileged, set
+`[dns] listen` to `127.0.0.1:5353`:
 
 ```sh
 dig @127.0.0.1 -p 5353 example.com
 ```
 
-Log verbosity is controlled with `RUST_LOG` (default `info`).
+Log verbosity is controlled with `RUST_LOG` (default `info`). DNS queries are never logged by default.
 
 ## Deploy
 
-- **Container image:** `docker build -t dienes .` builds a minimal non-root image (distroless, with root
-  certificates). It reads `/etc/dienes/config.toml`. Binding ports below 1024 as non-root needs the
-  `net.ipv4.ip_unprivileged_port_start=0` sysctl, which both examples below set.
+- **Container image:** `docker build -t dienes .` builds a minimal non-root image (distroless, UID 65532, with root
+  certificates and the web UI built in). It reads `/etc/dienes/config.toml`. Binding ports below 1024 as non-root
+  needs the `net.ipv4.ip_unprivileged_port_start=0` sysctl, which both examples below set.
 - **Docker Compose next to gluetun:** [`deploy/docker-compose.yml`](deploy/docker-compose.yml) with
-  [`deploy/config.toml`](deploy/config.toml).
+  [`deploy/config.toml`](deploy/config.toml). The ports are published on a dedicated LAN IP; `config.toml` is
+  mounted from the host and must be owned by UID 65532 so the web UI can edit it.
 - **Kubernetes:** [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml), a single replica behind `LoadBalancer`
-  Services sharing one address, with probes on `/readyz` and `/healthz`.
-- Both keep `[storage]` (the SQLite file) on a volume mounted at `/data`, owned by the image's non-root user.
-- Both leave the configuration file writable, so the web UI can edit it: Compose mounts `config.toml` from the host
-  (owned by UID 65532), and Kubernetes keeps it in `/data`, copied from the ConfigMap on the first start only.
+  Services sharing one fixed address (with MetalLB, `metallb.io/allow-shared-ip`; `externalTrafficPolicy: Local`
+  avoids an extra hop and SNAT), with probes on `/readyz` and `/healthz`. The configuration is copied from the
+  ConfigMap to `/data` on the first start only, so the web UI can edit it.
+- Both keep `[storage]` (the SQLite file) on a volume mounted at `/data`. It must be a local disk (not NFS).
 
-Then point your DNS server at dienes and go through the
-[deployment checklist](docs/architecture.md#checking-a-deployment).
+### Network integration
 
-## Monitoring
+The usual setup is to make dienes the **upstream of the DNS server you already run** (AdGuard Home, Pi-hole…):
 
-With `[http]` enabled (the default), port 9153 serves:
+```
+clients ──DNS──> AdGuard Home / Pi-hole / … ──DNS──> dienes ──DoH──> Cloudflare / Quad9
+                      └─ fallback if dienes does not answer ──> Cloudflare / Quad9
+```
 
-| Path | Content |
-|---|---|
-| `/metrics` | Prometheus metrics: DNS queries and latency by path (cache, resolved, stale, failed, local), upstream failures, probe verdicts, rerouted, substituted and filtered answers, tunnels, bytes, proxy health and feed status |
-| `/healthz` | `200` while the process is alive |
-| `/readyz` | `200` once DNS is being served; it does not depend on the proxy |
+You keep its filtering, per-client statistics and DHCP; if dienes goes down, your DNS uses its fallback and the
+network keeps resolving, only rerouting is lost. Its cache hits never reach dienes, and misses add one LAN hop.
 
-### Web administration
+Required settings on that server (names are AdGuard Home's, `upstream_dns`, `upstream_mode`, `fallback_dns`,
+`cache_optimistic` and `cache_ttl_min` in its YAML; Pi-hole and similar have equivalents):
 
-With `[web] enabled = true`, the same port also serves a web UI in English and Spanish (log in with the
-`DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD` environment variables):
+| Setting | Value | Why |
+|---|---|---|
+| Upstream | dienes **only** (plain DNS, port 53) | Any other upstream could win the race and bypass rerouting |
+| Upstream mode | `load_balance` (not `parallel`, not `fastest_addr`) | `parallel` adds nothing with a single upstream; `fastest_addr` makes AdGuard probe and pick among the IPs dienes returns, duplicating its decisions |
+| Fallback | Public resolvers (Cloudflare, Quad9…) | Only used when dienes does not respond |
+| Optimistic caching | **Disabled** | It serves expired answers while refreshing them: the real IP after a block has started, or dienes' IP after it has ended |
+| Minimum cache TTL | `0` (not forced) | A higher value would stretch rerouted answers past `answer_ttl` (60 s) |
 
-- **Overview:** queries, cache hits, latency (mean and p95), answers the policy changed, tunnels and proxied traffic,
-  over the last hour, 24 hours, 7 or 30 days; proxy and block feed status.
-- **Queries:** every answered query with the path it took through dienes: cache or upstream (and which one), what
-  the policy did (kept, filtered, substituted, rerouted…) and why (a feed, a probe, a cached verdict…).
-- **Rerouting:** the route table, open tunnels and recent forwarded or rejected connections.
-- **Detector:** block feeds, proxy health and cached probe verdicts.
-- **Backup:** size of the database and buttons to export it or import a previous export (with `[storage] path`).
-- **Configuration:** the configuration file, edited as text, validated before it is saved and applied without
-  restarting the process.
+With those settings, a block that starts or ends reaches the clients within a minute: dienes serves the remaining TTL
+of its cached answers, so both caches expire together, and caps answers holding candidate IPs at `answer_ttl`.
 
-The query log and the top lists need `[web] query_log = true`: DNS queries are private, so they are not kept by
-default. Nothing is added to the time a query waits: time series come from snapshots of the counters, and query
-events are queued without waiting (measured: +0.2 µs per cache hit with the query log on).
+**Standalone:** DHCP hands out dienes as the **only** DNS server; a public secondary DNS would let clients bypass it.
+In this mode, if dienes goes down, the network has no DNS.
 
-Everything lives in memory unless `[storage] path` names a SQLite file: then the time series, the query log, the
-forwarded connections and the probe verdicts survive restarts, queries and connections are kept for
-`retention` (15 days by default), and the **Backup** page downloads the whole file or replaces its contents with a
-previous download. Expect about 150 bytes per logged query on disk (20 000 queries a day for 15 days: ~45 MB). The
-login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or
-behind an HTTPS reverse proxy.
+### Checking a deployment
+
+With `<dns>` the DNS server in front and `<dienes>` dienes' address:
+
+1. **dienes answers:** `dig @<dienes> example.com` returns addresses.
+2. **The DNS in front uses dienes:** stop dienes; `dig @<dns> some-new-name.example.org` must still resolve
+   (fallback), and dienes must answer again once it is back.
+3. **TTLs are not stretched:** for a domain on Cloudflare, `dig @<dns> <domain>` twice, a few seconds apart, shows a
+   TTL of 60 s or less that decreases; a constant or larger TTL means a forced minimum TTL or optimistic caching.
+4. **During an active block** (logs show `block feed: block active`): for a domain on a blocked IP,
+   `dig @<dns> <domain> A` returns `answer_ip`; `AAAA` and `HTTPS` return no answers; and the site loads in a
+   browser. Within about a minute after the block ends, `A` returns the real addresses again.
+5. **QUIC falls back at once:** nothing listens on UDP 443, so browsers retry over TCP. Make sure UDP 443 to
+   `answer_ip` is **rejected** (ICMP), not silently dropped, or each fallback waits for a timeout.
 
 ## Configuration
 
-A TOML file; every field is optional. [`config.example.toml`](config.example.toml) lists every option with its
-default value:
+A TOML file; every field is optional and unknown fields are rejected. [`config.example.toml`](config.example.toml)
+lists every option with its default value and an explanation.
 
 Durations are a whole number and a unit (`"150ms"`, `"2s"`, `"5m"`, `"1h"`, `"1d"`). Options ending in `_ttl` are
 DNS TTLs answered to clients, in whole seconds; `*_lifetime` is how long dienes keeps something itself.
@@ -162,50 +168,90 @@ DNS TTLs answered to clients, in whole seconds; `*_lifetime` is how long dienes 
 | `[web]` | Web administration UI, login lifetime, query log and the capacity of the query and connection logs |
 | `[storage]` | SQLite file that keeps the web UI's history and the probe verdicts across restarts, and how long it keeps queries |
 
-To enable rerouting, set both `reroute.answer_ip` (the LAN IP of dienes) and `proxy.address`. Proxy credentials,
-if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables, and the
-web UI login from `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`.
+To enable rerouting, set both `reroute.answer_ip` (the LAN IP of dienes) and `proxy.address`; `answer_ip` without a
+proxy is a startup error. Secrets are read from environment variables, never from the file:
 
-### Migrating from 0.8 or earlier
-
-0.9.0 reorganised the configuration and files in the former layout are rejected. Every duration now takes a unit
-(`timeout_ms = 2000` becomes `timeout = "2s"`), and options moved as follows:
-
-| Before | Now |
+| Variable | Use |
 |---|---|
-| `[server]` | `[dns]` |
-| `[cache]` `max_entries` | `[cache]` `capacity` |
-| `[cache]` `negative_max_ttl`, `negative_default_ttl` | `[cache.negative]` `max_ttl`, `default_ttl` |
-| `[cache]` `stale_window_secs`, `stale_ttl`, `stale_refresh_timeout_ms` | `[cache.stale]` `max_age`, `ttl`, `refresh_timeout` |
-| `[cache]` `prefetch_threshold`, `prefetch_min_ttl` | `[cache.prefetch]` `threshold`, `min_ttl` |
-| `[reroute]` `candidate_ranges` | `[candidates]` `ranges` |
-| `[reroute]` `domains` (plain entries) | `[candidates]` `domains` |
-| `[reroute]` `domains` (`{ domain = "…", always = true }`) | `[reroute]` `domains` |
-| `[reroute]` `probe_ports`, `probe_budget_ms`, `probe_timeout_ms`, `max_concurrent_probes` | `[probe]` `ports`, `budget`, `timeout`, `max_concurrent` |
-| `[reroute]` `reachable_ttl_secs`, `blocked_ttl_secs` | `[probe]` `reachable_lifetime`, `blocked_lifetime` |
-| `[reroute]` `feed_refresh_secs`, `feed_timeout_ms`, `feed_max_age_secs` | `[feeds]` `refresh_interval`, `timeout`, `max_age` |
-| `[[reroute.feeds]]` with `type = "ips"` / `"domains"` | its URL in `[feeds]` `blocked_ips` / `rerouted_domains` |
-| `[reroute]` `redirect_ip`, `route_ttl_secs` | `[reroute]` `answer_ip`, `route_lifetime` |
-| `[forwarder]` `https_listen`, `http_listen` | `[forwarder]` `listen_https`, `listen_http` |
-| `[forwarder]` `proxy`, `connect_timeout_ms`, `health_interval_secs`, `health_target` | `[proxy]` `address`, `connect_timeout`, `health_interval`, `health_target` |
-| `[metrics]` | `[http]` |
-| `[admin]` `session_ttl_secs`, `query_log_size`, `connection_log_size` | `[web]` `session_lifetime`, `query_log_capacity`, `connection_log_capacity` |
-| `[storage]` `retention_days` | `[storage]` `retention` |
+| `DIENES_PROXY_USERNAME`, `DIENES_PROXY_PASSWORD` | Basic authentication with the proxy, if it needs it |
+| `DIENES_ADMIN_USERNAME`, `DIENES_ADMIN_PASSWORD` | Web UI login, required with `[web] enabled` (password of at least 8 characters) |
 
-With Kubernetes the file lives in `/data` and is not copied again from the ConfigMap: update the ConfigMap and
-delete `/data/config.toml` when upgrading, so the new one is copied at the next start (or convert the file in place).
+For the LaLiga blocks, [hayahora.futbol](https://hayahora.futbol) publishes feeds of blocked IPs per ISP
+(`estado/blocked-<isp>.txt`: `digi`, `masmovil`, `movistar` (also for O2), `orange`, `vodafone`) and
+`estado/blocked-any.txt` for all of them; the per-ISP list is more precise.
 
-dienes watches its configuration file and applies a valid change on its own, whether it comes from the web UI or
-from an editor: it rebuilds every component in the same process, so the cache starts empty and open tunnels are cut.
-An invalid file is ignored and the previous configuration keeps running.
+**Reloading:** dienes watches its configuration file and applies a valid change on its own, whether it comes from the
+web UI or from an editor. Every component is rebuilt in the same process: the listeners pause for a few
+milliseconds, the cache starts empty, open tunnels are cut and history kept only in memory is lost; logins survive. An
+invalid file, or one that cannot start (e.g. a port in use), is not applied: the previous configuration keeps
+running and the error is shown in the web UI. A read-only file (a ConfigMap, a `:ro` mount) is still applied when it
+changes, but the web UI shows it read-only.
 
-## Using it with AdGuard Home / Pi-hole
+## Monitoring
 
-Set dienes as the **only** upstream, public resolvers as fallback and the upstream mode to load balancing (not
-parallel requests, not fastest IP). Disable optimistic caching and any forced minimum TTL: otherwise your DNS could
-bypass dienes or serve outdated decisions. dienes is built to sit behind a caching DNS: its served TTLs keep both caches
-in step, and decisions reach clients within a minute. Settings, explanation and a checklist to verify a deployment are
-in [`docs/architecture.md`](docs/architecture.md#network-integration).
+With `[http] enabled` (the default), port 9153 serves:
+
+| Path | Content |
+|---|---|
+| `/metrics` | Prometheus metrics, listed below |
+| `/healthz` | `200` while the process is alive |
+| `/readyz` | `200` once DNS is being served; it does not depend on the proxy |
+
+| Metric | Meaning |
+|---|---|
+| `dienes_dns_queries_total{transport,path}`, `dienes_dns_duration_seconds{path}` | Queries and their latency by `path`: `cache`, `resolved`, `stale`, `failed` or `local` (malformed queries and `use-application-dns.net`) |
+| `dienes_dns_answers_total{decision}` | What the policy did to each answer: `untouched`, `kept`, `filtered`, `substituted`, `rerouted`, `proxy_down` (would have been rerouted) or `suppressed` (AAAA/HTTPS/SVCB emptied) |
+| `dienes_upstream_failures_total` | Resolutions no upstream answered |
+| `dienes_probes_total{verdict}` | Probe verdicts: `reachable`, `blocked` or `down` |
+| `dienes_rerouted_answers_total`, `dienes_substituted_answers_total`, `dienes_filtered_answers_total` | A answers rerouted, substituted or filtered |
+| `dienes_forwarded_connections_total{protocol}`, `dienes_forwarded_connections_active`, `dienes_forward_rejected_total`, `dienes_forwarded_bytes_total{direction}` | Tunnels opened, open and rejected, and the bytes they carried |
+| `dienes_proxy_healthy` | 1 while the proxy passes its health checks |
+| `dienes_feed_status` | IP feeds: 0 unknown (none up to date), 1 no active block, 2 block active |
+| `dienes_admin_events_dropped_total` | Query events the web UI lost because a queue was full |
+
+### Web administration
+
+With `[web] enabled = true`, the same port also serves a web UI in English and Spanish, behind a login with the
+`DIENES_ADMIN_*` variables:
+
+- **Overview:** queries, cache hits, latency (mean and p95), answers the policy changed, tunnels and proxied traffic,
+  over the last hour, 24 hours, 7 or 30 days; proxy and block feed status.
+- **Queries:** every answered query with the path it took through dienes: cache or upstream (and which one), what
+  the policy did (kept, filtered, substituted, rerouted…) and why (a feed, a probe, a cached verdict…); and the top
+  names, clients and types.
+- **Rerouting:** the route table, open tunnels and recent forwarded or rejected connections.
+- **Detector:** block feeds, proxy health and cached probe verdicts.
+- **Backup:** size of the database and buttons to export it or import a previous export (with `[storage] path`).
+- **Configuration:** the configuration file, edited as text, validated before it is saved and applied without
+  restarting.
+
+The query log and the top lists need `[web] query_log = true`: DNS queries are private, so they are not kept by
+default. Recording them adds about 0.2 µs to a cache hit.
+
+Everything lives in memory unless `[storage] path` names a SQLite file: then the time series, the query log, the
+forwarded connections and the probe verdicts survive restarts, and queries and connections are kept for `retention`
+(15 days by default). Expect about 150 bytes per logged query on disk (20 000 queries a day for 15 days: ~45 MB).
+
+The login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or behind an HTTPS
+reverse proxy.
+
+## Limitations
+
+- Only HTTP/HTTPS (80/443) is rerouted; other ports or protocols to blocked IPs keep failing.
+- IPv4 only: on IPv6 networks, AAAA answers for non-rerouted domains pass through unchecked.
+- Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes. In
+  standalone mode, dienes answers NXDOMAIN to `use-application-dns.net` so Firefox disables its built-in DoH.
+- A blocked IP outside the candidate ranges and the IP feeds, for a name not in `[candidates] domains`,
+  `[reroute] domains` or a domain feed, is never probed: its clients keep failing.
+- A probe only checks that TCP connects: a block by SNI or HTTP `Host` on a reachable IP goes unseen unless the name
+  is in `[reroute] domains` or a domain feed. A block of only some ports of an address goes unseen too.
+- A substitute that accepts connections but does not serve the site (e.g. an address outside the CDN's shared
+  network) is not detected: check it beforehand.
+- With a DNS server in front, a name added to a domain feed keeps its real IPs there until that server's copy expires,
+  up to the answer's full TTL: dienes can only refresh its own cache.
+- Single instance: caches, route table and, without `[storage] path`, the web UI's history and the probe verdicts
+  live in process memory. The SQLite file must be used by one process at a time.
+- The block feeds may go down or change format; probing keeps working without them.
 
 ## Roadmap
 
@@ -213,19 +259,18 @@ Each step is delivered working and tested before the next one starts.
 
 1. [x] **DNS core:** DoH upstreams raced in parallel, caching (negative TTL, prefetch, serve-stale) and coalescing of
    identical queries.
-2. [x] **Block detection and response policy:** candidate ranges, probes with a per-query budget, verdict cache; blocked
-   IPs are filtered out or the domain is rerouted, and AAAA/HTTPS/SVCB answers follow the A decision.
+2. [x] **Block detection and response policy:** candidate ranges, probes with a per-query budget, verdict cache;
+   blocked IPs are filtered out or the domain is rerouted, and AAAA/HTTPS/SVCB answers follow the A decision.
 3. [x] **Forwarder:** SNI/Host forwarding through an HTTP `CONNECT` proxy, with proxy health checks.
-4. [x] **Block feed and control checks:** optional plain-text feed of blocked IPs (e.g. hayahora.futbol for LaLiga)
-   refreshed with conditional requests; listed IPs are blocked without probing, and the feed decides only the entries
-   it lists. A control probe through the proxy tells «blocked by the ISP» from «server down».
+4. [x] **Block feed and control checks:** optional plain-text feeds of blocked IPs refreshed with conditional
+   requests; listed IPs are blocked without probing. A control probe through the proxy tells «blocked by the ISP»
+   from «server down».
 5. [x] **Observability and packaging:** Prometheus metrics, `/healthz` and `/readyz`, a minimal non-root container
    image, and deployment examples for Docker Compose (next to gluetun) and Kubernetes.
-6. [x] **Domains and substitutes:** configured domains whose IPs are always probed, whatever their range, or that
-   are always rerouted, for blocks by SNI or HTTP Host; feeds of blocked domains, always rerouted; and an optional
-   substitute address per candidate range, answered instead of rerouting through the proxy.
-7. [x] **Web administration:** a login-protected web UI served by dienes, with time series, an opt-in query log that
-   explains how each answer was decided, the route table, forwarded connections and the detector's state.
+6. [x] **Domains and substitutes:** configured domains whose IPs are always probed or that are always rerouted, for
+   blocks by SNI or HTTP Host; feeds of blocked domains; and an optional substitute address per candidate range.
+7. [x] **Web administration:** a login-protected web UI with time series, an opt-in query log that explains how each
+   answer was decided, the route table, forwarded connections and the detector's state.
 8. [x] **Persistence:** an optional embedded SQLite file keeps the web UI's history and the probe verdicts across
    restarts, with export and import from the web UI for backups.
 9. [x] **Configuration from the web UI:** the configuration file is watched and applied without restarting the
@@ -234,24 +279,12 @@ Each step is delivered working and tested before the next one starts.
 Smaller pending items:
 
 - Idle timeout or TCP keepalive for forwarded connections, which today only end when one side closes.
-- Check that UDP 443 to dienes is rejected rather than dropped, so browsers fall back from QUIC to TCP at once.
+- Measure and tune the probe budget and TTLs.
 
 ## Development
 
-```sh
-cargo test                       # offline tests
-cargo test -- --ignored          # end-to-end tests against real resolvers (needs Internet access)
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-```
-
-The web UI lives in `web/` (Vue, Vite, naive-ui, ECharts) and is embedded in the binary at build time when
-`web/dist` exists; without it, dienes still builds and the UI explains how to build it:
-
-```sh
-cd web && npm ci && npm run build   # then build dienes again
-npm run dev                         # development server, with /api proxied to a running dienes on 127.0.0.1:9153
-```
+Commands, layout and contribution rules are in [`AGENTS.md`](AGENTS.md); the internals in
+[`docs/architecture.md`](docs/architecture.md).
 
 ## License
 

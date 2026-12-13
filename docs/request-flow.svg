@@ -85,7 +85,7 @@ svg, text { font-family: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', 'Li
 <rect x="420" y="228" width="140" height="60" rx="6" class="c-cloud" stroke-width="1.5"/>
 <g class="sigil s-cloud" transform="translate(426 234) scale(0.6875)"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.6 1.2 2.4 2.4 0 0 0 .2 4.8Z"/></g>
 <text x="490.0" y="247.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Upstream</text>
-<text x="490.0" y="262.0" class="t-muted" font-size="7.5" text-anchor="middle">one query per question</text>
+<text x="490.0" y="262.0" class="t-muted" font-size="7.5" text-anchor="middle">coalesced; kept copy reused</text>
 <text x="490.0" y="277.0" class="t-cloud" font-size="7" text-anchor="middle">fails: stale or SERVFAIL</text>
 </g>
 <g><title>Store in cache</title>
@@ -101,8 +101,8 @@ svg, text { font-family: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', 'Li
 <rect x="420" y="364" width="140" height="60" rx="6" class="c-security" stroke-width="1.5"/>
 <g class="sigil s-security" transform="translate(426 370) scale(0.6875)"><path d="M8 2 14 8 8 14 2 8Z"/><path d="M8 6v2.5M8 10.6v.1"/></g>
 <text x="490.0" y="383.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Domain listed?</text>
-<text x="490.0" y="398.0" class="t-muted" font-size="7.5" text-anchor="middle">in a domain feed, or</text>
-<text x="490.0" y="413.0" class="t-security" font-size="7" text-anchor="middle">always = true in domains</text>
+<text x="490.0" y="398.0" class="t-muted" font-size="7.5" text-anchor="middle">in [reroute] domains</text>
+<text x="490.0" y="413.0" class="t-security" font-size="7" text-anchor="middle">or in a domain feed</text>
 </g>
 <g><title>Candidates?</title>
 <rect x="240" y="364" width="140" height="60" rx="6" class="c-mask"/>
@@ -110,7 +110,7 @@ svg, text { font-family: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', 'Li
 <g class="sigil s-security" transform="translate(246 370) scale(0.6875)"><path d="M8 2 14 8 8 14 2 8Z"/><path d="M8 6v2.5M8 10.6v.1"/></g>
 <text x="310.0" y="383.0" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Candidates?</text>
 <text x="310.0" y="398.0" class="t-muted" font-size="7.5" text-anchor="middle">ranges, IP feed</text>
-<text x="310.0" y="413.0" class="t-security" font-size="7" text-anchor="middle">or a name in domains</text>
+<text x="310.0" y="413.0" class="t-security" font-size="7" text-anchor="middle">or [candidates] domains</text>
 </g>
 <g><title>Verdict per IP</title>
 <rect x="240" y="474" width="140" height="60" rx="6" class="c-mask"/>
@@ -131,7 +131,7 @@ svg, text { font-family: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', 'Li
 <rect x="600" y="376.0" width="160" height="36" rx="6" class="c-mask"/>
 <rect x="600" y="376.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
 <text x="610" y="392.0" class="t-primary" font-size="9.5" font-weight="600">Rerouted</text>
-<text x="610" y="403.0" class="t-muted" font-size="7">all blocked: answer_ip</text>
+<text x="610" y="403.0" class="t-muted" font-size="7">answer_ip; proxy down: real IPs</text>
 <rect x="600" y="420.0" width="160" height="36" rx="6" class="c-mask"/>
 <rect x="600" y="420.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
 <text x="610" y="436.0" class="t-primary" font-size="9.5" font-weight="600">Substituted</text>
@@ -143,7 +143,7 @@ svg, text { font-family: 'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', 'Li
 <rect x="600" y="508.0" width="160" height="36" rx="6" class="c-mask"/>
 <rect x="600" y="508.0" width="160" height="36" rx="6" class="c-backend" stroke-width="1.5"/>
 <text x="610" y="524.0" class="t-primary" font-size="9.5" font-weight="600">Real IPs</text>
-<text x="610" y="535.0" class="t-muted" font-size="7">none blocked; TTL ≤ 60 s</text>
+<text x="610" y="535.0" class="t-muted" font-size="7">TTL ≤ 60 s if candidates</text>
 <g><title>Client</title>
 <rect x="780" y="628" width="140" height="60" rx="6" class="c-mask"/>
 <rect x="780" y="628" width="140" height="60" rx="6" class="c-external" stroke-width="1.5"/>
