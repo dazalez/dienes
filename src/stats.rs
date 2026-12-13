@@ -30,6 +30,11 @@ const TALLY_NAMES: usize = 2_000;
 const TOP: usize = 10;
 const EVENT_BATCH: usize = 256;
 
+/// Counters at the last snapshot. Process-wide like `METRICS`, so that the sampler started by a
+/// configuration reload goes on from there instead of counting everything since the process
+/// started once more.
+static SAMPLED: Mutex<Option<Counters>> = Mutex::new(None);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Range {
     Hour,
@@ -439,14 +444,12 @@ impl Stats {
 
     /// Snapshots the process-wide counters forever.
     pub async fn sample(self: Arc<Self>) {
-        let mut previous = Counters::default();
         let mut tick = tokio::time::interval(SAMPLE_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let now = METRICS.snapshot();
-            self.record_counters(unix_secs(SystemTime::now()), &now.since(&previous));
-            previous = now;
+            let delta = advance(&mut SAMPLED.lock().unwrap(), METRICS.snapshot());
+            self.record_counters(unix_secs(SystemTime::now()), &delta);
         }
     }
 
@@ -700,6 +703,12 @@ fn merge<K: Clone + Eq + std::hash::Hash>(into: &mut HashMap<K, u64>, from: &Has
     }
 }
 
+fn advance(last: &mut Option<Counters>, now: Counters) -> Counters {
+    let delta = now.since(&last.unwrap_or_default());
+    *last = Some(now);
+    delta
+}
+
 fn point(t: u64, c: &Counters) -> Point {
     Point {
         t,
@@ -755,6 +764,19 @@ mod tests {
     use crate::events::Recorder;
     use crate::policy::Applied;
     use crate::wire::testutil::*;
+
+    #[test]
+    fn samples_after_a_reload_count_only_what_is_new() {
+        let counters = |forwarded| Counters {
+            forwarded,
+            ..Counters::default()
+        };
+        let mut last = None;
+        assert_eq!(advance(&mut last, counters(5)), counters(5));
+        assert_eq!(advance(&mut last, counters(7)), counters(2));
+        // A sampler started by a reload shares `last` with the previous one.
+        assert_eq!(advance(&mut last, counters(7)), counters(0));
+    }
 
     fn event(name: &str, client: [u8; 4], decision: Decision) -> QueryEvent {
         let key = [encode_name(name), vec![0, 1, 0, 1]].concat();
