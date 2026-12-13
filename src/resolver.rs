@@ -50,8 +50,8 @@ impl Resolver {
             upstream,
             flights: SingleFlight::default(),
             policy,
-            stale_ttl: cfg.stale_ttl,
-            stale_refresh_timeout: Duration::from_millis(cfg.stale_refresh_timeout_ms),
+            stale_ttl: cfg.stale.ttl,
+            stale_refresh_timeout: cfg.stale.refresh_timeout,
             cache_cfg: cfg.clone(),
             recorder: None,
         }
@@ -316,8 +316,11 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::config::{Config, FeedKind, RerouteConfig, UpstreamConfig, UpstreamServer};
+    use crate::config::{
+        CandidatesConfig, Config, ProbeConfig, RerouteConfig, UpstreamConfig, UpstreamServer,
+    };
     use crate::events::Recorder;
+    use crate::feed::FeedKind;
     use crate::feed::testutil::{FeedServer, feed_of};
     use crate::proxy::Proxy;
     use crate::routes::RouteTable;
@@ -474,7 +477,7 @@ mod tests {
     async fn rerouting(answer_ttl: u32) -> Rerouting {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = Upstream::new(&UpstreamConfig {
-            timeout_ms: 300,
+            timeout: Duration::from_millis(300),
             servers: vec![UpstreamServer {
                 url: "https://upstream.invalid/dns-query".into(),
                 bootstrap: vec!["127.0.0.1:1".parse().unwrap()],
@@ -499,10 +502,19 @@ mod tests {
             "127.0.0.1:1".parse().unwrap(),
         );
         proxy.set_healthy(true);
-        let cfg = RerouteConfig {
-            candidate_ranges: vec!["127.0.0.0/8".into()],
-            probe_ports: vec![listener.local_addr().unwrap().port()],
-            answer_ttl,
+        let cfg = Config {
+            candidates: CandidatesConfig {
+                ranges: vec!["127.0.0.0/8".into()],
+                ..Default::default()
+            },
+            probe: ProbeConfig {
+                ports: vec![listener.local_addr().unwrap().port()],
+                ..Default::default()
+            },
+            reroute: RerouteConfig {
+                answer_ttl,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let policy = Policy::new(

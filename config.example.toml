@@ -1,16 +1,21 @@
 # Example dienes configuration. Every field is optional: the values shown are the defaults.
 # Path: `dienes --config PATH` or the DIENES_CONFIG environment variable.
+#
+# Durations are a whole number and a unit: "150ms", "2s", "5m", "1h" or "1d". TTLs (`*_ttl`) are
+# the DNS TTLs answered to clients, in whole seconds; `*_lifetime` is how long dienes keeps
+# something itself.
 
-[server]
+[dns]
 # Listening on port 53 needs privileges; use e.g. "127.0.0.1:5353" for local testing.
 listen = "0.0.0.0:53"
 udp_workers = 4
-tcp_idle_timeout_ms = 10000
+tcp_idle_timeout = "10s"
 
 [upstream]
-timeout_ms = 2000
-connect_timeout_ms = 1500
+timeout = "2s"
+connect_timeout = "1500ms"
 
+# DoH resolvers, raced: the first valid response wins. `bootstrap` addresses reach them without DNS.
 [[upstream.servers]]
 url = "https://dns.cloudflare.com/dns-query"
 bootstrap = ["1.1.1.1:443", "1.0.0.1:443"]
@@ -20,30 +25,34 @@ url = "https://dns10.quad9.net/dns-query"
 bootstrap = ["9.9.9.10:443", "149.112.112.10:443"]
 
 [cache]
-max_entries = 50000
-min_ttl = 0
-max_ttl = 86400
-negative_max_ttl = 300
-negative_default_ttl = 60
-stale_window_secs = 86400
-stale_ttl = 30
-stale_refresh_timeout_ms = 1500
-prefetch_threshold = 0.1
-prefetch_min_ttl = 10
+capacity = 50000
+min_ttl = "0s"
+max_ttl = "1d"
 
-[reroute]
-# Address answered for rerouted domains: the LAN IP where dienes' forwarder listens on 80/443.
-# Rerouting (probing included) is disabled while unset.
-# redirect_ip = "192.0.2.53"
-answer_ttl = 60
-route_ttl_secs = 600
+[cache.negative]
+max_ttl = "5m"
+# Responses without a SOA.
+default_ttl = "1m"
+
+[cache.stale]
+# Expired responses kept to serve them if the upstream fails (RFC 8767).
+max_age = "1d"
+ttl = "30s"
+refresh_timeout = "1500ms"
+
+[cache.prefetch]
+# A hit with less than this fraction of its TTL left refreshes the entry in the background.
+threshold = 0.1
+min_ttl = "10s"
+
+[candidates]
 # IPv4 ranges whose addresses may be blocked; other IPs are never probed. Defaults to Cloudflare's
 # published IPv4 ranges (https://www.cloudflare.com/ips-v4/). An entry may also name a substitute:
 # when every IP of an answer is blocked, a reachable substitute of their ranges is answered instead
 # of rerouting through the proxy. It suits anycast CDNs, which serve any of their sites on any of
 # their addresses:
 #   { range = "104.16.0.0/13", substitute = "192.0.2.80" }
-candidate_ranges = [
+ranges = [
   "173.245.48.0/20",
   "103.21.244.0/22",
   "103.22.200.0/22",
@@ -61,72 +70,87 @@ candidate_ranges = [
   "131.0.72.0/22",
 ]
 # Names whose resolved IPs are always candidates, whatever their range. Each covers its
-# subdomains, and matches the queried name or any CNAME target in the answer. An entry with
-# `always = true` is rerouted through the proxy without probing: blocks by SNI or HTTP Host cut
-# the name while its IP stays reachable, so a probe cannot see them. Beware of naming a CDN's
-# CNAME target: every site behind it would be rerouted.
+# subdomains, and matches the queried name or any CNAME target in the answer. Beware of naming a
+# CDN's CNAME target: every site behind it would be probed.
 domains = []
-# domains = ["example.com", { domain = "example.org", always = true }]
+
+[probe]
 # Ports probed on each candidate IP, at once: any of them connecting makes it reachable. A server
 # may listen on only some of them, while an ISP block cuts every port of the address.
-probe_ports = [443, 80]
-probe_budget_ms = 150
-probe_timeout_ms = 2000
-reachable_ttl_secs = 300
-blocked_ttl_secs = 300
-max_concurrent_probes = 64
-# Plain-text lists, one entry per line (`#` starts a comment), combined; see [[reroute.feeds]].
-feed_refresh_secs = 60
-feed_timeout_ms = 10000
-# A list not refreshed within this time is ignored until it is again.
-feed_max_age_secs = 600
+ports = [443, 80]
+# A query waits this long for a probe; past it the IP counts as blocked while the probe goes on.
+budget = "150ms"
+timeout = "2s"
+max_concurrent = 64
+reachable_lifetime = "5m"
+blocked_lifetime = "5m"
 
-# Lists of currently blocked IPs or domains, none by default. `type` is required:
-# - "ips": addresses or CIDR ranges. Listed IPs are blocked without probing, and any non-empty
-#   list means a block is active. For the LaLiga blocks in Spain, hayahora.futbol publishes one
-#   per ISP: blocked-digi.txt, blocked-masmovil.txt, blocked-movistar.txt (also for O2, on
-#   Movistar's network), blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all.
-# - "domains": names, each covering its subdomains. Listed names are always rerouted through the
-#   proxy, without probing.
-# [[reroute.feeds]]
-# url = "https://hayahora.futbol/estado/blocked-movistar.txt"
-# type = "ips"
+[feeds]
+# Plain-text lists fetched over HTTP, one entry per line (`#` starts a comment), combined.
+refresh_interval = "1m"
+timeout = "10s"
+# A list not refreshed within this time is ignored until it is again.
+max_age = "10m"
+# Lists of addresses or CIDR ranges. Listed IPs are blocked without probing, and any non-empty
+# list means a block is active. For the LaLiga blocks in Spain, hayahora.futbol publishes one per
+# ISP: blocked-digi.txt, blocked-masmovil.txt, blocked-movistar.txt (also for O2, on Movistar's
+# network), blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all, e.g.
+#   blocked_ips = ["https://hayahora.futbol/estado/blocked-movistar.txt"]
+blocked_ips = []
+# Lists of names, each covering its subdomains, always rerouted through the proxy.
+rerouted_domains = []
+
+[reroute]
+# Address answered for rerouted domains: the LAN IP where dienes' forwarder listens on 80/443.
+# Rerouting (probing included) is disabled while unset; [proxy] address is then required.
+# answer_ip = "192.0.2.53"
+# TTL of rerouted answers, and cap for any answer holding candidate IPs.
+answer_ttl = "1m"
+# A rerouted domain stays routable this long after its last rerouted answer.
+route_lifetime = "10m"
+# Names always rerouted through the proxy, without probing, matched like [candidates] domains.
+# Blocks by SNI or HTTP Host cut the name while its IP stays reachable, so a probe cannot see them.
+domains = []
 
 [forwarder]
-# HTTP proxy supporting CONNECT (e.g. gluetun with HTTPPROXY=on), as "host:port". Required when
-# redirect_ip is set. Credentials, if any: DIENES_PROXY_USERNAME and DIENES_PROXY_PASSWORD.
-# proxy = "192.0.2.10:8888"
-https_listen = "0.0.0.0:443"
-http_listen = "0.0.0.0:80"
-handshake_timeout_ms = 5000
-connect_timeout_ms = 5000
+listen_https = "0.0.0.0:443"
+listen_http = "0.0.0.0:80"
+# Time a client has to send its TLS ClientHello or HTTP request headers.
+handshake_timeout = "5s"
 max_connections = 4096
-health_interval_secs = 30
+
+[proxy]
+# HTTP proxy supporting CONNECT (e.g. gluetun with HTTPPROXY=on), as "host:port". Credentials, if
+# any: DIENES_PROXY_USERNAME and DIENES_PROXY_PASSWORD.
+# address = "192.0.2.10:8888"
+connect_timeout = "5s"
+# A CONNECT to health_target checks the proxy every health_interval; while it fails, nothing is
+# rerouted.
+health_interval = "30s"
 health_target = "1.1.1.1:443"
 
-[metrics]
-# /metrics (Prometheus), /healthz and /readyz.
+[http]
+# /metrics (Prometheus), /healthz, /readyz and, with [web] enabled, the web UI.
 enabled = true
 listen = "0.0.0.0:9153"
 
-[admin]
-# Web administration UI and its API, on the [metrics] listen address. The login comes from the
+[web]
+# Web administration UI and its API, on the [http] listen address. The login comes from the
 # DIENES_ADMIN_USERNAME and DIENES_ADMIN_PASSWORD environment variables (at least 8 characters).
 enabled = false
+session_lifetime = "1d"
 # Keep every query (name, client and what was done with it) for the query log and the top lists.
 # Off by default: DNS queries are private.
 query_log = false
 # Queries kept in memory for the query log, when there is no [storage] path.
-query_log_size = 10000
+query_log_capacity = 10000
 # Finished or rejected forwarded connections kept in memory.
-connection_log_size = 1000
-# How long (s) a login lasts.
-session_ttl_secs = 86400
+connection_log_capacity = 1000
 
 [storage]
 # SQLite file that keeps the web UI's time series, query log and connections, and the probe
 # verdicts, across restarts; the web UI exports and imports it as a backup. Unset: everything is
 # kept in memory only. The directory must be writable.
 # path = "/data/dienes.sqlite"
-# Days of logged queries and forwarded connections kept in the file.
-retention_days = 15
+# How long logged queries and forwarded connections are kept in the file.
+retention = "15d"

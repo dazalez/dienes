@@ -73,13 +73,14 @@ impl Forwarder {
         cfg: &ForwarderConfig,
         routes: Arc<RouteTable>,
         proxy: Arc<Proxy>,
+        health_interval: Duration,
     ) -> Result<Self> {
-        let https = TcpListener::bind(cfg.https_listen)
+        let https = TcpListener::bind(cfg.listen_https)
             .await
-            .with_context(|| format!("cannot listen on TCP {}", cfg.https_listen))?;
-        let http = TcpListener::bind(cfg.http_listen)
+            .with_context(|| format!("cannot listen on TCP {}", cfg.listen_https))?;
+        let http = TcpListener::bind(cfg.listen_http)
             .await
-            .with_context(|| format!("cannot listen on TCP {}", cfg.http_listen))?;
+            .with_context(|| format!("cannot listen on TCP {}", cfg.listen_http))?;
         Ok(Self {
             https,
             http,
@@ -88,12 +89,12 @@ impl Forwarder {
                 routes,
                 proxy,
                 permits: Semaphore::new(cfg.max_connections.max(1)),
-                handshake_timeout: Duration::from_millis(cfg.handshake_timeout_ms),
+                handshake_timeout: cfg.handshake_timeout,
                 tls_port: 443,
                 http_port: 80,
                 stats: None,
             },
-            health_interval: Duration::from_secs(cfg.health_interval_secs.max(1)),
+            health_interval: health_interval.max(Duration::from_secs(1)),
         })
     }
 
@@ -321,13 +322,13 @@ mod tests {
         ));
         let routes = Arc::new(RouteTable::new(Duration::from_secs(60)));
         let cfg = ForwarderConfig {
-            https_listen: "127.0.0.1:0".parse().unwrap(),
-            http_listen: "127.0.0.1:0".parse().unwrap(),
-            handshake_timeout_ms: 500,
+            listen_https: "127.0.0.1:0".parse().unwrap(),
+            listen_http: "127.0.0.1:0".parse().unwrap(),
+            handshake_timeout: Duration::from_millis(500),
             ..Default::default()
         };
         let stats = Arc::new(Stats::new(Vec::new(), 0, 10));
-        let mut f = Forwarder::bind(&cfg, routes.clone(), proxy)
+        let mut f = Forwarder::bind(&cfg, routes.clone(), proxy, Duration::from_secs(30))
             .await
             .unwrap()
             .with_stats(stats.clone());

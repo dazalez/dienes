@@ -21,8 +21,8 @@ async fn start(warm: bool) -> (SocketAddr, SocketAddr) {
 }
 
 async fn start_with(mut cfg: Config, warm: bool) -> Running {
-    cfg.server.listen = "127.0.0.1:0".parse().unwrap();
-    cfg.metrics.listen = "127.0.0.1:0".parse().unwrap();
+    cfg.dns.listen = "127.0.0.1:0".parse().unwrap();
+    cfg.http.listen = "127.0.0.1:0".parse().unwrap();
     let server = dienes::bind(&cfg).await.unwrap();
     if warm {
         server.warm_up().await;
@@ -151,12 +151,12 @@ const REDIRECT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 /// Every IP is a candidate; `probe_port`, the only port probed, decides whether they look reachable or blocked.
 async fn reroute_config(probe_port: u16) -> Config {
     let mut cfg = Config::default();
-    cfg.reroute.redirect_ip = Some(REDIRECT);
-    cfg.reroute.candidate_ranges = vec!["0.0.0.0/0".into()];
-    cfg.reroute.probe_ports = vec![probe_port];
-    cfg.forwarder.proxy = Some(direct_proxy().await.to_string());
-    cfg.forwarder.https_listen = "127.0.0.1:0".parse().unwrap();
-    cfg.forwarder.http_listen = "127.0.0.1:0".parse().unwrap();
+    cfg.reroute.answer_ip = Some(REDIRECT);
+    cfg.candidates.ranges = vec!["0.0.0.0/0".into()];
+    cfg.probe.ports = vec![probe_port];
+    cfg.proxy.address = Some(direct_proxy().await.to_string());
+    cfg.forwarder.listen_https = "127.0.0.1:0".parse().unwrap();
+    cfg.forwarder.listen_http = "127.0.0.1:0".parse().unwrap();
     cfg
 }
 
@@ -218,8 +218,8 @@ async fn metrics_and_readiness_are_served() {
 #[tokio::test]
 async fn a_stopped_server_releases_its_sockets() {
     let mut cfg = Config::default();
-    cfg.server.listen = "127.0.0.1:0".parse().unwrap();
-    cfg.metrics.listen = "127.0.0.1:0".parse().unwrap();
+    cfg.dns.listen = "127.0.0.1:0".parse().unwrap();
+    cfg.http.listen = "127.0.0.1:0".parse().unwrap();
     let server = dienes::bind(&cfg).await.unwrap();
     let (udp_addr, tcp_addr) = (server.udp_addr(), server.tcp_addr());
     let admin = server.admin_addr().unwrap();
@@ -238,18 +238,18 @@ async fn a_stopped_server_releases_its_sockets() {
 #[tokio::test]
 async fn rerouting_requires_a_proxy() {
     let mut cfg = Config::default();
-    cfg.reroute.redirect_ip = Some(REDIRECT);
+    cfg.reroute.answer_ip = Some(REDIRECT);
     let err = dienes::bind(&cfg).await.err().expect("bind must fail");
     assert!(err.to_string().contains("proxy"), "{err}");
 }
 
 #[tokio::test]
-async fn the_admin_ui_needs_the_metrics_listener() {
+async fn the_web_ui_needs_the_http_listener() {
     let mut cfg = Config::default();
-    cfg.admin.enabled = true;
-    cfg.metrics.enabled = false;
+    cfg.web.enabled = true;
+    cfg.http.enabled = false;
     let err = dienes::bind(&cfg).await.err().expect("bind must fail");
-    assert!(err.to_string().contains("[metrics]"), "{err}");
+    assert!(err.to_string().contains("[http]"), "{err}");
 }
 
 #[tokio::test]
@@ -337,8 +337,8 @@ async fn blocked_domain_is_rerouted() {
 #[ignore = "needs Internet access"]
 async fn named_domain_is_rerouted_outside_candidate_ranges() {
     let mut cfg = reroute_config(1).await;
-    cfg.reroute.candidate_ranges = Vec::new();
-    cfg.reroute.domains = vec!["example.com".into()];
+    cfg.candidates.ranges = Vec::new();
+    cfg.candidates.domains = vec!["example.com".into()];
     let udp_addr = start_with(cfg, true).await.udp;
 
     let t = Instant::now();
@@ -358,7 +358,7 @@ async fn blocked_ips_are_replaced_by_a_reachable_substitute() {
     // (127.0.0.1) reachable.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut cfg = reroute_config(listener.local_addr().unwrap().port()).await;
-    cfg.reroute.candidate_ranges = vec![CandidateRange::Substituted(SubstitutedRange {
+    cfg.candidates.ranges = vec![CandidateRange::Substituted(SubstitutedRange {
         range: "0.0.0.0/0".into(),
         substitute: Ipv4Addr::LOCALHOST,
     })];

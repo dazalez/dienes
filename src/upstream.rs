@@ -47,7 +47,7 @@ impl Upstream {
                     .http2_keep_alive_while_idle(true)
                     .pool_idle_timeout(None)
                     .tcp_nodelay(true)
-                    .connect_timeout(Duration::from_millis(cfg.connect_timeout_ms))
+                    .connect_timeout(cfg.connect_timeout)
                     .no_proxy();
                 if !s.bootstrap.is_empty() {
                     builder = builder.resolve_to_addrs(&host, &s.bootstrap);
@@ -62,7 +62,7 @@ impl Upstream {
             .collect::<Result<_>>()?;
         Ok(Self {
             servers,
-            timeout: Duration::from_millis(cfg.timeout_ms),
+            timeout: cfg.timeout,
         })
     }
 

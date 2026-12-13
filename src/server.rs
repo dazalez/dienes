@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info};
 
 use crate::admin::Admin;
-use crate::config::ServerConfig;
+use crate::config::DnsConfig;
 use crate::feed::Feed;
 use crate::forwarder::Forwarder;
 use crate::resolver::{Fast, Resolver, Transport};
@@ -30,7 +30,7 @@ pub struct Server {
 
 impl Server {
     pub async fn bind(
-        cfg: &ServerConfig,
+        cfg: &DnsConfig,
         resolver: Arc<Resolver>,
         forwarder: Option<Forwarder>,
         feed: Option<Arc<Feed>>,
@@ -50,7 +50,7 @@ impl Server {
             feed,
             admin,
             udp_workers: cfg.udp_workers.max(1),
-            tcp_idle: Duration::from_millis(cfg.tcp_idle_timeout_ms),
+            tcp_idle: cfg.tcp_idle_timeout,
         })
     }
 

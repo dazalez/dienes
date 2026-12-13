@@ -1,6 +1,6 @@
 # dienes on Kubernetes with a fixed LAN address. The example uses MetalLB annotations; adapt them
 # to your load balancer. Replace:
-#   - 192.0.2.53            the LAN address for dienes (also redirect_ip in the ConfigMap)
+#   - 192.0.2.53            the LAN address for dienes (also answer_ip in the ConfigMap)
 #   - registry.example.com  the registry where you pushed the image built from the Dockerfile
 #   - gluetun.vpn:8888      the Service of your gluetun (HTTPPROXY=on) or any HTTP CONNECT proxy
 apiVersion: v1
@@ -19,14 +19,13 @@ metadata:
 data:
   config.toml: |
     [reroute]
-    redirect_ip = "192.0.2.53"
+    answer_ip = "192.0.2.53"
 
-    [[reroute.feeds]]
-    url = "https://hayahora.futbol/estado/blocked-any.txt"
-    type = "ips"
+    [feeds]
+    blocked_ips = ["https://hayahora.futbol/estado/blocked-any.txt"]
 
-    [forwarder]
-    proxy = "gluetun.vpn:8888"
+    [proxy]
+    address = "gluetun.vpn:8888"
 
     [storage]
     path = "/data/dienes.sqlite"
@@ -43,7 +42,7 @@ spec:
     requests:
       storage: 1Gi
 ---
-# Optional: credentials of the HTTP proxy, and the login of the web UI (with [admin] enabled = true
+# Optional: credentials of the HTTP proxy, and the login of the web UI (with [web] enabled = true
 # in the ConfigMap).
 # apiVersion: v1
 # kind: Secret

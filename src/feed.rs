@@ -9,12 +9,20 @@ use reqwest::{Client, StatusCode, Url};
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-use crate::config::{FeedKind, RerouteConfig};
+use crate::config::FeedsConfig;
 use crate::domains::Domains;
 use crate::metrics::METRICS;
 use crate::ranges::Ranges;
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedKind {
+    /// IPs listed are blocked without probing, and any non-empty list means a block is active.
+    Ips,
+    /// Names listed (and their subdomains) are always rerouted through the proxy.
+    Domains,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedStatus {
@@ -73,33 +81,39 @@ impl Snapshot {
 
 impl Feed {
     /// `None` when no feed is configured.
-    pub fn new(cfg: &RerouteConfig) -> Result<Option<Self>> {
-        if cfg.feeds.is_empty() {
-            return Ok(None);
-        }
-        let sources = cfg
-            .feeds
+    pub fn new(cfg: &FeedsConfig) -> Result<Option<Self>> {
+        let urls = cfg
+            .blocked_ips
             .iter()
-            .map(|feed| {
-                let url = Url::parse(&feed.url)
-                    .with_context(|| format!("invalid feed URL: {}", feed.url))?;
+            .map(|url| (url, FeedKind::Ips))
+            .chain(
+                cfg.rerouted_domains
+                    .iter()
+                    .map(|url| (url, FeedKind::Domains)),
+            );
+        let sources: Vec<_> = urls
+            .map(|(url, kind)| {
+                let url = Url::parse(url).with_context(|| format!("invalid feed URL: {url}"))?;
                 Ok(Arc::new(Source {
                     url,
-                    kind: feed.kind,
+                    kind,
                     state: RwLock::default(),
                 }))
             })
             .collect::<Result<_>>()?;
+        if sources.is_empty() {
+            return Ok(None);
+        }
         let client = Client::builder()
-            .timeout(Duration::from_millis(cfg.feed_timeout_ms))
+            .timeout(cfg.timeout)
             .user_agent(concat!("dienes/", env!("CARGO_PKG_VERSION")))
             .build()
             .context("cannot build the feed client")?;
         Ok(Some(Self {
             client,
             sources,
-            refresh: Duration::from_secs(cfg.feed_refresh_secs.max(1)),
-            max_age: Duration::from_secs(cfg.feed_max_age_secs),
+            refresh: cfg.refresh_interval.max(Duration::from_secs(1)),
+            max_age: cfg.max_age,
             domains_epoch: AtomicU64::new(0),
             logged: AtomicU8::new(u8::MAX),
         }))
@@ -307,7 +321,6 @@ pub(crate) mod testutil {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::config::FeedSource;
 
     pub const FAIL: &str = "FAIL";
 
@@ -376,15 +389,17 @@ pub(crate) mod testutil {
     }
 
     pub fn feed_of(sources: &[(String, FeedKind)], max_age_secs: u64) -> Feed {
-        let cfg = RerouteConfig {
-            feeds: sources
+        let urls = |kind| {
+            sources
                 .iter()
-                .map(|(url, kind)| FeedSource {
-                    url: url.clone(),
-                    kind: *kind,
-                })
-                .collect(),
-            feed_max_age_secs: max_age_secs,
+                .filter(|(_, k)| *k == kind)
+                .map(|(url, _)| url.clone())
+                .collect()
+        };
+        let cfg = FeedsConfig {
+            blocked_ips: urls(FeedKind::Ips),
+            rerouted_domains: urls(FeedKind::Domains),
+            max_age: Duration::from_secs(max_age_secs),
             ..Default::default()
         };
         Feed::new(&cfg).unwrap().unwrap()
@@ -402,7 +417,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_urls_means_no_feed() {
-        assert!(Feed::new(&RerouteConfig::default()).unwrap().is_none());
+        assert!(Feed::new(&FeedsConfig::default()).unwrap().is_none());
     }
 
     #[tokio::test]

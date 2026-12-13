@@ -99,13 +99,13 @@ enum Write {
 
 pub struct Store {
     path: PathBuf,
-    retention_days: u64,
+    retention: Duration,
     writes: SyncSender<Write>,
     reader: Mutex<Connection>,
 }
 
 impl Store {
-    pub fn open(path: &Path, retention_days: u64) -> Result<Arc<Self>> {
+    pub fn open(path: &Path, retention: Duration) -> Result<Arc<Self>> {
         remove_leftovers(path);
         let writer = open_writer(path)
             .with_context(|| format!("cannot open the database {}", path.display()))?;
@@ -115,20 +115,19 @@ impl Store {
         )?;
         reader.busy_timeout(Duration::from_secs(5))?;
         let (writes, rx) = mpsc::sync_channel(QUEUE);
-        let retention = Duration::from_secs(retention_days.saturating_mul(86_400));
         std::thread::Builder::new()
             .name("dienes-store".into())
             .spawn(move || write_loop(writer, rx, retention))?;
         Ok(Arc::new(Self {
             path: path.to_owned(),
-            retention_days,
+            retention,
             writes,
             reader: Mutex::new(reader),
         }))
     }
 
-    pub fn retention_days(&self) -> u64 {
-        self.retention_days
+    pub fn retention(&self) -> Duration {
+        self.retention
     }
 
     /// Bytes on disk, write-ahead log included.
@@ -637,7 +636,7 @@ pub(crate) mod testutil {
         }
 
         pub fn open(&self) -> Arc<Store> {
-            Store::open(&self.path(), 15).unwrap()
+            Store::open(&self.path(), Duration::from_secs(15 * 86_400)).unwrap()
         }
     }
 
@@ -850,7 +849,7 @@ mod tests {
         let err = store.import(&other).unwrap_err().to_string();
         assert!(err.contains("not a dienes backup"), "{err}");
         assert!(
-            Store::open(&other, 15).is_err(),
+            Store::open(&other, Duration::from_secs(15 * 86_400)).is_err(),
             "never opened as its own database"
         );
     }

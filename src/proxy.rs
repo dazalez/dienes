@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{info, warn};
 
-use crate::config::ForwarderConfig;
+use crate::config::ProxyConfig;
 use crate::metrics::METRICS;
 
 const MAX_RESPONSE_HEAD: usize = 8 * 1024;
@@ -43,17 +43,17 @@ impl Proxy {
         }
     }
 
-    pub fn from_config(cfg: &ForwarderConfig) -> Result<Self> {
+    pub fn from_config(cfg: &ProxyConfig) -> Result<Self> {
         let addr = cfg
-            .proxy
+            .address
             .as_deref()
-            .context("[forwarder] proxy is required when [reroute] redirect_ip is set")?;
+            .context("[proxy] address is required when [reroute] answer_ip is set")?;
         let user = std::env::var("DIENES_PROXY_USERNAME").ok();
         let pass = std::env::var("DIENES_PROXY_PASSWORD").unwrap_or_default();
         Ok(Self::new(
             addr,
             user.as_deref().map(|u| (u, pass.as_str())),
-            Duration::from_millis(cfg.connect_timeout_ms),
+            cfg.connect_timeout,
             cfg.health_target,
         ))
     }

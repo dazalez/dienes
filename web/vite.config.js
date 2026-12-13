@@ -2,7 +2,7 @@ import { fileURLToPath, URL } from "node:url"
 import vue from "@vitejs/plugin-vue"
 import { defineConfig } from "vite"
 
-// In development, the API is served by a running dienes (`[admin] enabled = true`).
+// In development, the API is served by a running dienes (`[web] enabled = true`).
 const target = process.env.DIENES_ADMIN_URL ?? "http://127.0.0.1:9153"
 
 export default defineConfig({

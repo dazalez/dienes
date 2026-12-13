@@ -2,7 +2,7 @@
 # only rerouted connections go through gluetun's HTTP proxy, and from there through the VPN.
 #
 # Replace 192.0.2.53 with a LAN address of the Docker host whose ports 53, 80 and 443 are free,
-# and set the same address as redirect_ip in config.toml.
+# and set the same address as answer_ip in config.toml.
 services:
   gluetun:
     image: qmcgaw/gluetun
@@ -25,7 +25,7 @@ services:
       - "192.0.2.53:53:53/tcp"
       - "192.0.2.53:80:80/tcp"
       - "192.0.2.53:443:443/tcp"
-      - "9153:9153/tcp" # /metrics, /healthz, /readyz and, with [admin] enabled, the web UI
+      - "9153:9153/tcp" # /metrics, /healthz, /readyz and, with [web] enabled, the web UI
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     volumes:
@@ -36,7 +36,7 @@ services:
     # environment:
     #   DIENES_PROXY_USERNAME: user
     #   DIENES_PROXY_PASSWORD: password
-    #   # Login of the web UI, with [admin] enabled = true in config.toml.
+    #   # Login of the web UI, with [web] enabled = true in config.toml.
     #   DIENES_ADMIN_USERNAME: admin
     #   DIENES_ADMIN_PASSWORD: change-me-please
     restart: unless-stopped

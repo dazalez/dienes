@@ -26,7 +26,6 @@ pub mod web;
 pub mod wire;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 
@@ -64,23 +63,23 @@ pub async fn bind(cfg: &Config) -> Result<Server> {
 
 pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
     let upstream = Upstream::new(&cfg.upstream)?;
-    let admin_ui = match cfg.admin.enabled {
-        true if !cfg.metrics.enabled => bail!("[admin] enabled needs [metrics] enabled"),
+    let admin_ui = match cfg.web.enabled {
+        true if !cfg.http.enabled => bail!("[web] enabled needs [http] enabled"),
         true => Some(Credentials::from_env()?),
         false => None,
     };
     let store = match &cfg.storage.path {
-        Some(path) => Some(Store::open(path, cfg.storage.retention_days)?),
+        Some(path) => Some(Store::open(path, cfg.storage.retention)?),
         None => None,
     };
     let stats = match &admin_ui {
         Some(_) => {
-            let log_size = if cfg.admin.query_log {
-                cfg.admin.query_log_size
+            let log_size = if cfg.web.query_log {
+                cfg.web.query_log_capacity
             } else {
                 0
             };
-            let stats = Stats::new(upstream.names(), log_size, cfg.admin.connection_log_size);
+            let stats = Stats::new(upstream.names(), log_size, cfg.web.connection_log_capacity);
             Some(Arc::new(match &store {
                 Some(store) => stats.with_store(store.clone())?,
                 None => stats,
@@ -96,26 +95,23 @@ pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
         _ => (None, None),
     };
 
-    let (policy, forwarder, feed, routes, proxy) = match cfg.reroute.redirect_ip {
+    let (policy, forwarder, feed, routes, proxy) = match cfg.reroute.answer_ip {
         None => (None, None, None, None, None),
-        Some(redirect_ip) => {
-            let proxy = Arc::new(Proxy::from_config(&cfg.forwarder)?);
-            let feed = Feed::new(&cfg.reroute)?.map(Arc::new);
-            let routes = Arc::new(RouteTable::new(Duration::from_secs(
-                cfg.reroute.route_ttl_secs,
-            )));
-            let policy = Policy::new(
-                &cfg.reroute,
-                redirect_ip,
-                routes.clone(),
-                proxy.clone(),
-                feed.clone(),
-            )?;
+        Some(answer_ip) => {
+            let proxy = Arc::new(Proxy::from_config(&cfg.proxy)?);
+            let feed = Feed::new(&cfg.feeds)?.map(Arc::new);
+            let routes = Arc::new(RouteTable::new(cfg.reroute.route_lifetime));
+            let policy = Policy::new(cfg, answer_ip, routes.clone(), proxy.clone(), feed.clone())?;
             if let Some(store) = &store {
                 policy.detector().persist_to(store.clone())?;
             }
-            let mut forwarder =
-                Forwarder::bind(&cfg.forwarder, routes.clone(), proxy.clone()).await?;
+            let mut forwarder = Forwarder::bind(
+                &cfg.forwarder,
+                routes.clone(),
+                proxy.clone(),
+                cfg.proxy.health_interval,
+            )
+            .await?;
             if let Some(stats) = &stats {
                 forwarder = forwarder.with_stats(stats.clone());
             }
@@ -133,8 +129,8 @@ pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
         resolver = resolver.with_recorder(recorder);
     }
     let resolver = Arc::new(resolver);
-    let admin = match cfg.metrics.enabled {
-        true => Some(Admin::bind(cfg.metrics.listen).await?),
+    let admin = match cfg.http.enabled {
+        true => Some(Admin::bind(cfg.http.listen).await?),
         false => None,
     };
     let admin = match (admin, admin_ui, stats) {
@@ -147,7 +143,7 @@ pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
                 config_file: lasting.config_file.clone(),
             };
             let web = Web::new(
-                &cfg.admin,
+                &cfg.web,
                 credentials,
                 stats,
                 events,
@@ -158,5 +154,5 @@ pub async fn bind_with(cfg: &Config, lasting: &Lasting) -> Result<Server> {
         }
         (admin, ..) => admin,
     };
-    Server::bind(&cfg.server, resolver, forwarder, feed, admin).await
+    Server::bind(&cfg.dns, resolver, forwarder, feed, admin).await
 }

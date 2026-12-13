@@ -22,7 +22,7 @@
           <StatCard :label="t('backup.size')" :value="bytes(storage.size_bytes)" />
         </n-gi>
         <n-gi>
-          <StatCard :label="t('backup.retention')" :value="t('backup.retention_value', { days: storage.retention_days })" />
+          <StatCard :label="t('backup.retention')" :value="retention(storage.retention_secs)" />
         </n-gi>
       </n-grid>
 
@@ -66,7 +66,7 @@ import { NAlert, NButton, NCard, NGi, NGrid, NIcon, NPopconfirm, NText, useMessa
 import { computed, ref } from "vue"
 import { api } from "@/api"
 import StatCard from "@/components/StatCard.vue"
-import { bytes } from "@/format"
+import { bytes, duration } from "@/format"
 import { t } from "@/i18n"
 import { usePolling } from "@/polling"
 
@@ -74,6 +74,7 @@ const message = useMessage()
 const status = ref(null)
 const picker = ref(null)
 const file = ref(null)
+const retention = (secs) => (secs % 86400 === 0 ? t("backup.retention_value", { days: secs / 86400 }) : duration(secs))
 const importing = ref(false)
 const { loading, error, refresh } = usePolling(async () => {
   status.value = await api.get("/api/status")

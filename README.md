@@ -105,7 +105,7 @@ Then point your DNS server at dienes and go through the
 
 ## Monitoring
 
-With `[metrics]` enabled (the default), port 9153 serves:
+With `[http]` enabled (the default), port 9153 serves:
 
 | Path | Content |
 |---|---|
@@ -115,7 +115,7 @@ With `[metrics]` enabled (the default), port 9153 serves:
 
 ### Web administration
 
-With `[admin] enabled = true`, the same port also serves a web UI in English and Spanish (log in with the
+With `[web] enabled = true`, the same port also serves a web UI in English and Spanish (log in with the
 `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD` environment variables):
 
 - **Overview:** queries, cache hits, latency (mean and p95), answers the policy changed, tunnels and proxied traffic,
@@ -128,13 +128,13 @@ With `[admin] enabled = true`, the same port also serves a web UI in English and
 - **Configuration:** the configuration file, edited as text, validated before it is saved and applied without
   restarting the process.
 
-The query log and the top lists need `[admin] query_log = true`: DNS queries are private, so they are not kept by
+The query log and the top lists need `[web] query_log = true`: DNS queries are private, so they are not kept by
 default. Nothing is added to the time a query waits: time series come from snapshots of the counters, and query
 events are queued without waiting (measured: +0.2 µs per cache hit with the query log on).
 
 Everything lives in memory unless `[storage] path` names a SQLite file: then the time series, the query log, the
 forwarded connections and the probe verdicts survive restarts, queries and connections are kept for
-`retention_days` (15 by default), and the **Backup** page downloads the whole file or replaces its contents with a
+`retention` (15 days by default), and the **Backup** page downloads the whole file or replaces its contents with a
 previous download. Expect about 150 bytes per logged query on disk (20 000 queries a day for 15 days: ~45 MB). The
 login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or
 behind an HTTPS reverse proxy.
@@ -144,24 +144,56 @@ behind an HTTPS reverse proxy.
 A TOML file; every field is optional. [`config.example.toml`](config.example.toml) lists every option with its
 default value:
 
+Durations are a whole number and a unit (`"150ms"`, `"2s"`, `"5m"`, `"1h"`, `"1d"`). Options ending in `_ttl` are
+DNS TTLs answered to clients, in whole seconds; `*_lifetime` is how long dienes keeps something itself.
+
 | Section | Controls |
 |---|---|
-| `[server]` | Listen address, UDP readers, TCP idle timeout |
-| `[upstream]` | DoH resolvers (URL + bootstrap IPs) and timeouts |
-| `[cache]` | Size, min/max TTL, negative TTL, serve-stale and prefetch |
-| `[reroute]` | `redirect_ip` (enables rerouting), candidate ranges (Cloudflare by default, each with an optional substitute address), domains whose IPs are always candidates or that are always rerouted (`{ domain = "…", always = true }`), probing, TTLs, and block feeds (`[[reroute.feeds]]`: URL and `type`, `ips` or `domains`) |
-| `[forwarder]` | Proxy address, listen addresses (443/80), timeouts, connection limit and proxy health checks |
-| `[metrics]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints |
-| `[admin]` | Web administration UI (served on the `[metrics]` address), query log and its size, connection log size, login lifetime |
-| `[storage]` | SQLite file that keeps the web UI's history and the probe verdicts across restarts, and how many days of queries it keeps |
+| `[dns]` | Listen address, UDP readers, TCP idle timeout |
+| `[upstream]` | DoH resolvers (`[[upstream.servers]]`: URL + bootstrap IPs) and timeouts |
+| `[cache]` | Capacity and min/max TTL; `[cache.negative]`, `[cache.stale]` (serve-stale) and `[cache.prefetch]` |
+| `[candidates]` | IP ranges that may be blocked (Cloudflare by default, each with an optional substitute address) and domains whose IPs are always candidates |
+| `[probe]` | Ports, budget, timeout, concurrency and how long verdicts are reused |
+| `[feeds]` | URLs of lists of blocked IPs (`blocked_ips`) and of always rerouted domains (`rerouted_domains`), refresh interval, timeout and maximum age |
+| `[reroute]` | `answer_ip` (enables rerouting), TTL of rerouted answers, route lifetime and domains always rerouted without probing |
+| `[forwarder]` | Listen addresses (443/80), handshake timeout and connection limit |
+| `[proxy]` | Address of the HTTP `CONNECT` proxy, its timeout and health checks |
+| `[http]` | Address of the `/metrics`, `/healthz` and `/readyz` endpoints and of the web UI |
+| `[web]` | Web administration UI, login lifetime, query log and the capacity of the query and connection logs |
+| `[storage]` | SQLite file that keeps the web UI's history and the probe verdicts across restarts, and how long it keeps queries |
 
-Since 0.2.0 the block feeds live in `[[reroute.feeds]]` with a declared `type`, and the old `[feed]` section is
-rejected: move each URL of `[feed] urls` to its own `[[reroute.feeds]]` with `type = "ips"`, and `refresh_secs`,
-`timeout_ms` and `max_age_secs` to `[reroute]` as `feed_refresh_secs`, `feed_timeout_ms` and `feed_max_age_secs`.
-
-To enable rerouting, set both `reroute.redirect_ip` (the LAN IP of dienes) and `forwarder.proxy`. Proxy credentials,
+To enable rerouting, set both `reroute.answer_ip` (the LAN IP of dienes) and `proxy.address`. Proxy credentials,
 if needed, are read from the `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD` environment variables, and the
 web UI login from `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`.
+
+### Migrating from 0.8 or earlier
+
+0.9.0 reorganised the configuration and files in the former layout are rejected. Every duration now takes a unit
+(`timeout_ms = 2000` becomes `timeout = "2s"`), and options moved as follows:
+
+| Before | Now |
+|---|---|
+| `[server]` | `[dns]` |
+| `[cache]` `max_entries` | `[cache]` `capacity` |
+| `[cache]` `negative_max_ttl`, `negative_default_ttl` | `[cache.negative]` `max_ttl`, `default_ttl` |
+| `[cache]` `stale_window_secs`, `stale_ttl`, `stale_refresh_timeout_ms` | `[cache.stale]` `max_age`, `ttl`, `refresh_timeout` |
+| `[cache]` `prefetch_threshold`, `prefetch_min_ttl` | `[cache.prefetch]` `threshold`, `min_ttl` |
+| `[reroute]` `candidate_ranges` | `[candidates]` `ranges` |
+| `[reroute]` `domains` (plain entries) | `[candidates]` `domains` |
+| `[reroute]` `domains` (`{ domain = "…", always = true }`) | `[reroute]` `domains` |
+| `[reroute]` `probe_ports`, `probe_budget_ms`, `probe_timeout_ms`, `max_concurrent_probes` | `[probe]` `ports`, `budget`, `timeout`, `max_concurrent` |
+| `[reroute]` `reachable_ttl_secs`, `blocked_ttl_secs` | `[probe]` `reachable_lifetime`, `blocked_lifetime` |
+| `[reroute]` `feed_refresh_secs`, `feed_timeout_ms`, `feed_max_age_secs` | `[feeds]` `refresh_interval`, `timeout`, `max_age` |
+| `[[reroute.feeds]]` with `type = "ips"` / `"domains"` | its URL in `[feeds]` `blocked_ips` / `rerouted_domains` |
+| `[reroute]` `redirect_ip`, `route_ttl_secs` | `[reroute]` `answer_ip`, `route_lifetime` |
+| `[forwarder]` `https_listen`, `http_listen` | `[forwarder]` `listen_https`, `listen_http` |
+| `[forwarder]` `proxy`, `connect_timeout_ms`, `health_interval_secs`, `health_target` | `[proxy]` `address`, `connect_timeout`, `health_interval`, `health_target` |
+| `[metrics]` | `[http]` |
+| `[admin]` `session_ttl_secs`, `query_log_size`, `connection_log_size` | `[web]` `session_lifetime`, `query_log_capacity`, `connection_log_capacity` |
+| `[storage]` `retention_days` | `[storage]` `retention` |
+
+With Kubernetes the file lives in `/data` and is not copied again from the ConfigMap: update the ConfigMap and
+delete `/data/config.toml` when upgrading, so the new one is copied at the next start (or convert the file in place).
 
 dienes watches its configuration file and applies a valid change on its own, whether it comes from the web UI or
 from an editor: it rebuilds every component in the same process, so the cache starts empty and open tunnels are cut.

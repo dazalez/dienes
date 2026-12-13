@@ -183,18 +183,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_written_configuration_is_picked_up_at_once() {
-        let path = temp_file("written.toml", "[server]\nudp_workers = 2\n");
+        let path = temp_file("written.toml", "[dns]\nudp_workers = 2\n");
         let (file, cfg) = ConfigFile::load(path).unwrap();
-        assert_eq!(cfg.server.udp_workers, 2);
+        assert_eq!(cfg.dns.udp_workers, 2);
         assert!(file.status().await.unwrap().applied);
 
-        let text = "[server]\nudp_workers = 3\n";
+        let text = "[dns]\nudp_workers = 3\n";
         file.write(text).await.unwrap();
         let status = file.status().await.unwrap();
         assert!(!status.applied && status.writable && status.error.is_none());
 
         let (seen, cfg) = next(&file).await.expect("the change is seen");
-        assert_eq!((seen.as_str(), cfg.server.udp_workers), (text, 3));
+        assert_eq!((seen.as_str(), cfg.dns.udp_workers), (text, 3));
         file.applied(seen);
         assert!(file.status().await.unwrap().applied);
     }
@@ -203,7 +203,7 @@ mod tests {
     async fn an_invalid_configuration_is_never_written() {
         let path = temp_file("refused.toml", "");
         let (file, _) = ConfigFile::load(path.clone()).unwrap();
-        assert!(file.write("[server]\nlisten_typo = 1\n").await.is_err());
+        assert!(file.write("[dns]\nlisten_typo = 1\n").await.is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "");
     }
 
@@ -220,9 +220,9 @@ mod tests {
         let status = file.status().await.unwrap();
         assert!(!status.applied && status.error.is_some());
 
-        std::fs::write(&path, "[cache]\nmax_entries = 10\n").unwrap();
+        std::fs::write(&path, "[cache]\ncapacity = 10\n").unwrap();
         let (_, cfg) = next(&file).await.expect("the fixed file is seen");
-        assert_eq!(cfg.cache.max_entries, 10);
+        assert_eq!(cfg.cache.capacity, 10);
         assert!(file.status().await.unwrap().error.is_none());
     }
 
@@ -230,7 +230,7 @@ mod tests {
     async fn a_failed_apply_is_reported_until_the_file_changes() {
         let path = temp_file("failed.toml", "");
         let (file, _) = ConfigFile::load(path).unwrap();
-        file.write("[server]\nudp_workers = 9\n").await.unwrap();
+        file.write("[dns]\nudp_workers = 9\n").await.unwrap();
         next(&file).await.unwrap();
         file.failed(&anyhow::anyhow!("cannot listen"));
         let status = file.status().await.unwrap();

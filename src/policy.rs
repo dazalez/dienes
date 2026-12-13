@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tracing::debug;
 
-use crate::config::{DomainEntry, RerouteConfig};
+use crate::config::Config;
 use crate::detector::{Cause, Detector, Verdict};
 use crate::domains::Domains;
 use crate::feed::Feed;
@@ -84,22 +84,28 @@ pub struct Policy {
 
 impl Policy {
     pub fn new(
-        cfg: &RerouteConfig,
+        cfg: &Config,
         redirect_ip: Ipv4Addr,
         routes: Arc<RouteTable>,
         proxy: Arc<Proxy>,
         feed: Option<Arc<Feed>>,
     ) -> Result<Self> {
-        let (domains, always) = domain_sets(&cfg.domains)?;
+        let (domains, always) = domain_sets(cfg)?;
+        let detector = Detector::new(
+            &cfg.candidates,
+            &cfg.probe,
+            feed.clone(),
+            Some(proxy.clone()),
+        )?;
         Ok(Self {
-            detector: Arc::new(Detector::new(cfg, feed.clone(), Some(proxy.clone()))?),
+            detector: Arc::new(detector),
             domains,
             always,
             feed,
             routes,
             proxy,
             redirect_ip,
-            answer_ttl: cfg.answer_ttl,
+            answer_ttl: cfg.reroute.answer_ttl,
         })
     }
 
@@ -292,12 +298,15 @@ impl Policy {
 }
 
 /// Every configured domain, and those always rerouted.
-fn domain_sets(entries: &[DomainEntry]) -> Result<(Domains, Domains)> {
-    let all: Vec<&str> = entries.iter().map(DomainEntry::domain).collect();
-    let always: Vec<&str> = entries
+/// Names configured as candidates, rerouted ones included, and names always rerouted.
+fn domain_sets(cfg: &Config) -> Result<(Domains, Domains)> {
+    let always: Vec<&str> = cfg.reroute.domains.iter().map(String::as_str).collect();
+    let all: Vec<&str> = cfg
+        .candidates
+        .domains
         .iter()
-        .filter(|d| d.always())
-        .map(DomainEntry::domain)
+        .map(String::as_str)
+        .chain(always.iter().copied())
         .collect();
     Ok((Domains::parse(&all)?, Domains::parse(&always)?))
 }
@@ -315,8 +324,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::{CandidateRange, DetailedDomain, FeedKind, SubstitutedRange};
+    use crate::config::{CandidateRange, CandidatesConfig, RerouteConfig, SubstitutedRange};
     use crate::detector::testutil::loopback_detector;
+    use crate::feed::FeedKind;
     use crate::feed::testutil::{FeedServer, feed_of};
     use crate::wire::testutil::*;
     use crate::wire::{a_addresses, parse_response};
@@ -348,11 +358,11 @@ mod tests {
     /// Like `policy()`, built from a configuration: 127.0.0.1 is reachable, other loopback
     /// addresses are blocked.
     async fn policy_with(
-        mut cfg: RerouteConfig,
+        mut cfg: Config,
         feed: Option<Arc<Feed>>,
     ) -> (Policy, tokio::net::TcpListener) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        cfg.probe_ports = vec![listener.local_addr().unwrap().port()];
+        cfg.probe.ports = vec![listener.local_addr().unwrap().port()];
         let proxy = Proxy::new(
             "127.0.0.1:1",
             None,
@@ -360,19 +370,31 @@ mod tests {
             "127.0.0.1:1".parse().unwrap(),
         );
         proxy.set_healthy(true);
-        let (domains, always) = domain_sets(&cfg.domains).unwrap();
+        let (domains, always) = domain_sets(&cfg).unwrap();
         let policy = Policy {
             // Without a proxy for control probes, unreachable means blocked rather than down.
-            detector: Arc::new(Detector::new(&cfg, feed.clone(), None).unwrap()),
+            detector: Arc::new(
+                Detector::new(&cfg.candidates, &cfg.probe, feed.clone(), None).unwrap(),
+            ),
             domains,
             always,
             feed,
             routes: Arc::new(RouteTable::new(Duration::from_secs(60))),
             proxy: Arc::new(proxy),
             redirect_ip: REDIRECT,
-            answer_ttl: cfg.answer_ttl,
+            answer_ttl: cfg.reroute.answer_ttl,
         };
         (policy, listener)
+    }
+
+    fn with_candidates(ranges: Vec<CandidateRange>, domains: &[&str]) -> Config {
+        Config {
+            candidates: CandidatesConfig {
+                ranges,
+                domains: domains.iter().map(|&d| d.into()).collect(),
+            },
+            ..Default::default()
+        }
     }
 
     fn substituted(range: &str, substitute: [u8; 4]) -> CandidateRange {
@@ -500,11 +522,7 @@ mod tests {
 
     #[tokio::test]
     async fn named_domains_make_any_ip_a_candidate() {
-        let cfg = RerouteConfig {
-            candidate_ranges: Vec::new(),
-            domains: vec!["example.com".into()],
-            ..Default::default()
-        };
+        let cfg = with_candidates(Vec::new(), &["example.com"]);
         let (p, _l) = policy_with(cfg, None).await;
 
         let msg = a_response("www.example.com", &[[127, 0, 0, 2]], 300);
@@ -527,11 +545,7 @@ mod tests {
         let server = FeedServer::start("").await;
         let feed = Arc::new(feed_of(&[(server.url(), FeedKind::Ips)], 600));
         feed.refresh().await.unwrap();
-        let cfg = RerouteConfig {
-            candidate_ranges: vec!["127.0.0.0/8".into()],
-            domains: vec!["example.com".into()],
-            ..Default::default()
-        };
+        let cfg = with_candidates(vec!["127.0.0.0/8".into()], &["example.com"]);
         let (p, _l) = policy_with(cfg, Some(feed)).await;
 
         let msg = a_response("example.com", &[[127, 0, 0, 2]], 300);
@@ -547,10 +561,7 @@ mod tests {
         let server = FeedServer::start("example.com\n").await;
         let feed = Arc::new(feed_of(&[(server.url(), FeedKind::Domains)], 600));
         feed.refresh().await.unwrap();
-        let cfg = RerouteConfig {
-            candidate_ranges: vec![substituted("127.0.0.0/8", [127, 0, 0, 1])],
-            ..Default::default()
-        };
+        let cfg = with_candidates(vec![substituted("127.0.0.0/8", [127, 0, 0, 1])], &[]);
         let (p, _l) = policy_with(cfg, Some(feed)).await;
 
         let msg = a_response("www.example.com", &[[127, 0, 0, 1]], 300);
@@ -568,16 +579,15 @@ mod tests {
 
     #[tokio::test]
     async fn always_domains_are_rerouted_without_probing() {
-        let cfg = RerouteConfig {
-            candidate_ranges: vec![substituted("127.0.0.0/8", [127, 0, 0, 1])],
-            domains: vec![
-                "example.com".into(),
-                DomainEntry::Detailed(DetailedDomain {
-                    domain: "example.org".into(),
-                    always: true,
-                }),
-            ],
-            ..Default::default()
+        let cfg = Config {
+            reroute: RerouteConfig {
+                domains: vec!["example.org".into()],
+                ..Default::default()
+            },
+            ..with_candidates(
+                vec![substituted("127.0.0.0/8", [127, 0, 0, 1])],
+                &["example.com"],
+            )
         };
         let (p, _l) = policy_with(cfg, None).await;
 
@@ -606,10 +616,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reachable_substitute_replaces_blocked_ips() {
-        let cfg = RerouteConfig {
-            candidate_ranges: vec![substituted("127.0.0.0/8", [127, 0, 0, 1])],
-            ..Default::default()
-        };
+        let cfg = with_candidates(vec![substituted("127.0.0.0/8", [127, 0, 0, 1])], &[]);
         let (p, _l) = policy_with(cfg, None).await;
         p.proxy.set_healthy(false);
 
@@ -624,10 +631,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_blocked_substitute_falls_back_to_the_proxy() {
-        let cfg = RerouteConfig {
-            candidate_ranges: vec![substituted("127.0.0.0/8", [127, 0, 0, 9])],
-            ..Default::default()
-        };
+        let cfg = with_candidates(vec![substituted("127.0.0.0/8", [127, 0, 0, 9])], &[]);
         let (p, _l) = policy_with(cfg, None).await;
         let msg = a_response("example.com", &[[127, 0, 0, 2]], 300);
         let (out, applied) = p.apply_a("example.com", msg).await;

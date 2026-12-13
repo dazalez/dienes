@@ -164,9 +164,9 @@ fn negative_ttl(msg: &[u8], info: &wire::ResponseInfo, cfg: &CacheConfig) -> u32
             let minimum = u32::from_be_bytes(msg[min_pos..r.rdata.end].try_into().unwrap());
             r.ttl.min(minimum)
         }
-        None => cfg.negative_default_ttl,
+        None => cfg.negative.default_ttl,
     };
-    ttl.min(cfg.negative_max_ttl).max(cfg.min_ttl)
+    ttl.min(cfg.negative.max_ttl).max(cfg.min_ttl)
 }
 
 #[derive(Debug)]
@@ -210,15 +210,15 @@ pub struct DnsCache {
 impl DnsCache {
     pub fn new(cfg: &CacheConfig) -> Self {
         let inner = Cache::builder()
-            .max_capacity(cfg.max_entries)
+            .max_capacity(cfg.capacity)
             .expire_after(EntryExpiry {
-                stale_window: Duration::from_secs(cfg.stale_window_secs),
+                stale_window: cfg.stale.max_age,
             })
             .build();
         Self {
             inner,
-            prefetch_threshold: cfg.prefetch_threshold,
-            prefetch_min_ttl: Duration::from_secs(cfg.prefetch_min_ttl.into()),
+            prefetch_threshold: cfg.prefetch.threshold,
+            prefetch_min_ttl: Duration::from_secs(cfg.prefetch.min_ttl.into()),
         }
     }
 

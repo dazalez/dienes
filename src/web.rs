@@ -13,8 +13,9 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::admin::{Request, Response};
-use crate::config::{AdminConfig, FeedKind};
+use crate::config::WebConfig;
 use crate::events::QueryEvent;
+use crate::feed::FeedKind;
 use crate::feed::{Feed, FeedStatus};
 use crate::metrics::METRICS;
 use crate::proxy::Proxy;
@@ -60,7 +61,7 @@ pub struct Web {
 impl Web {
     /// `events`: the query events to log, when the query log is enabled.
     pub fn new(
-        cfg: &AdminConfig,
+        cfg: &WebConfig,
         credentials: Credentials,
         stats: Arc<Stats>,
         events: Option<mpsc::Receiver<QueryEvent>>,
@@ -72,7 +73,7 @@ impl Web {
             events: Mutex::new(events),
             auth: Auth {
                 credentials,
-                ttl: Duration::from_secs(cfg.session_ttl_secs.max(60)),
+                ttl: cfg.session_lifetime.max(Duration::from_secs(60)),
                 sessions,
             },
             sources,
@@ -294,7 +295,7 @@ impl Web {
             }),
             "storage": self.stats.store().map(|store| json!({
                 "size_bytes": store.size(),
-                "retention_days": store.retention_days(),
+                "retention_secs": store.retention().as_secs(),
             })),
             "tunnels_active": METRICS.forwards_active(),
             "events_dropped": METRICS.snapshot().events_dropped,
@@ -415,7 +416,7 @@ impl Credentials {
             std::env::var(name)
                 .ok()
                 .filter(|v| !v.is_empty())
-                .with_context(|| format!("[admin] enabled needs the {name} environment variable"))
+                .with_context(|| format!("[web] enabled needs the {name} environment variable"))
         };
         let username = var("DIENES_ADMIN_USERNAME")?;
         let password = var("DIENES_ADMIN_PASSWORD")?;
@@ -550,7 +551,7 @@ mod tests {
         ));
         let stats = Arc::new(stats);
         let web = Web::new(
-            &cfg.admin,
+            &cfg.web,
             Credentials {
                 username: "admin".into(),
                 password: "correct horse".into(),
@@ -702,7 +703,7 @@ mod tests {
         let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
 
         let status = get(addr, "/api/status", &cookie).await;
-        assert!(status.contains("\"retention_days\":15"), "{status}");
+        assert!(status.contains("\"retention_secs\":1296000"), "{status}");
         let get_backup = format!("GET /api/backup HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n");
         let (head, backup) = send_bytes(addr, get_backup, b"").await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -795,14 +796,14 @@ mod tests {
     #[tokio::test]
     async fn the_configuration_file_is_shown_and_written() {
         let path = std::env::temp_dir().join(format!("dienes-web-{}.toml", std::process::id()));
-        std::fs::write(&path, "[cache]\nmax_entries = 10\n").unwrap();
+        std::fs::write(&path, "[cache]\ncapacity = 10\n").unwrap();
         let (file, _) = ConfigFile::load(path.clone()).unwrap();
         let stats = Stats::new(Vec::new(), 10, 10);
         let addr = serve_with(stats, Some(Arc::new(file)), Arc::default()).await;
         let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
 
         let shown = get(addr, "/api/config", &cookie).await;
-        assert!(shown.contains("max_entries = 10"), "{shown}");
+        assert!(shown.contains("capacity = 10"), "{shown}");
         assert!(shown.contains("\"applied\":true") && shown.contains("\"writable\":true"));
 
         let save = |text: &str| json!({ "text": text }).to_string();
@@ -827,7 +828,7 @@ mod tests {
             typo.starts_with("HTTP/1.1 400") && typo.contains("max_entriez"),
             "{typo}"
         );
-        let text = "[cache]\nmax_entries = 20\n";
+        let text = "[cache]\ncapacity = 20\n";
         let cross_site = post(addr, "/api/config", &cookie, "text/plain", &save(text)).await;
         assert!(cross_site.starts_with("HTTP/1.1 400"));
         assert!(
@@ -837,7 +838,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[cache]\nmax_entries = 10\n"
+            "[cache]\ncapacity = 10\n"
         );
 
         let saved = post(

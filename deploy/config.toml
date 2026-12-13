@@ -2,17 +2,16 @@
 # dienes is reachable; every other option keeps its default (see config.example.toml).
 
 [reroute]
-redirect_ip = "192.0.2.53"
+answer_ip = "192.0.2.53"
 
-[[reroute.feeds]]
+[feeds]
 # Pick the list of your ISP; see config.example.toml.
-url = "https://hayahora.futbol/estado/blocked-any.txt"
-type = "ips"
+blocked_ips = ["https://hayahora.futbol/estado/blocked-any.txt"]
 
-[forwarder]
+[proxy]
 # gluetun's HTTP proxy (HTTPPROXY=on). In Kubernetes, use its Service name instead.
-proxy = "gluetun:8888"
+address = "gluetun:8888"
 
 [storage]
-# Keeps the probe verdicts and, with [admin] enabled, the web UI's history across restarts.
+# Keeps the probe verdicts and, with [web] enabled, the web UI's history across restarts.
 path = "/data/dienes.sqlite"

@@ -10,7 +10,7 @@ use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::debug;
 
-use crate::config::RerouteConfig;
+use crate::config::{CandidatesConfig, ProbeConfig};
 use crate::feed::Feed;
 use crate::metrics::METRICS;
 use crate::proxy::Proxy;
@@ -126,14 +126,15 @@ pub struct Detector {
 
 impl Detector {
     pub fn new(
-        cfg: &RerouteConfig,
+        candidates: &CandidatesConfig,
+        probe: &ProbeConfig,
         feed: Option<Arc<Feed>>,
         proxy: Option<Arc<Proxy>>,
     ) -> Result<Self> {
-        anyhow::ensure!(!cfg.probe_ports.is_empty(), "probe_ports must name a port");
-        let cidrs: Vec<&str> = cfg.candidate_ranges.iter().map(|r| r.range()).collect();
-        let substitutes = cfg
-            .candidate_ranges
+        anyhow::ensure!(!probe.ports.is_empty(), "[probe] ports must name a port");
+        let cidrs: Vec<&str> = candidates.ranges.iter().map(|r| r.range()).collect();
+        let substitutes = candidates
+            .ranges
             .iter()
             .map(|r| (r.range(), r.substitute()));
         Ok(Self {
@@ -146,12 +147,12 @@ impl Detector {
                 .expire_after(DecisionExpiry)
                 .build(),
             probes: SingleFlight::default(),
-            permits: Semaphore::new(cfg.max_concurrent_probes.max(1)),
-            ports: cfg.probe_ports.clone(),
-            budget: Duration::from_millis(cfg.probe_budget_ms),
-            timeout: Duration::from_millis(cfg.probe_timeout_ms),
-            reachable_ttl: Duration::from_secs(cfg.reachable_ttl_secs),
-            blocked_ttl: Duration::from_secs(cfg.blocked_ttl_secs),
+            permits: Semaphore::new(probe.max_concurrent.max(1)),
+            ports: probe.ports.clone(),
+            budget: probe.budget,
+            timeout: probe.timeout,
+            reachable_ttl: probe.reachable_lifetime,
+            blocked_ttl: probe.blocked_lifetime,
             store: OnceLock::new(),
         })
     }
@@ -354,12 +355,20 @@ pub(crate) mod testutil {
     /// reachable and every other loopback address refuses the connection (blocked).
     pub async fn loopback_detector() -> (Arc<Detector>, TcpListener) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let cfg = RerouteConfig {
-            candidate_ranges: vec!["127.0.0.0/8".into()],
-            probe_ports: vec![listener.local_addr().unwrap().port()],
+        let detector = detector_for("127.0.0.0/8", vec![listener.local_addr().unwrap().port()]);
+        (Arc::new(detector), listener)
+    }
+
+    pub fn detector_for(range: &str, ports: Vec<u16>) -> Detector {
+        let candidates = CandidatesConfig {
+            ranges: vec![range.into()],
             ..Default::default()
         };
-        (Arc::new(Detector::new(&cfg, None, None).unwrap()), listener)
+        let probe = ProbeConfig {
+            ports,
+            ..Default::default()
+        };
+        Detector::new(&candidates, &probe, None, None).unwrap()
     }
 }
 
@@ -367,7 +376,7 @@ pub(crate) mod testutil {
 mod tests {
     use tokio::net::TcpListener;
 
-    use super::testutil::loopback_detector;
+    use super::testutil::{detector_for, loopback_detector};
     use super::*;
     use crate::config::{CandidateRange, SubstitutedRange};
     use crate::feed::testutil::FeedServer;
@@ -416,14 +425,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let detector = |ports: Vec<u16>| {
-            let cfg = RerouteConfig {
-                candidate_ranges: vec!["127.0.0.0/8".into()],
-                probe_ports: ports,
-                ..Default::default()
-            };
-            Arc::new(Detector::new(&cfg, None, None).unwrap())
-        };
+        let detector = |ports| Arc::new(detector_for("127.0.0.0/8", ports));
         let open = base.ports[0];
         assert_eq!(
             detector(vec![closed, open]).check(UP).await,
@@ -434,21 +436,24 @@ mod tests {
 
     #[test]
     fn probe_ports_must_not_be_empty() {
-        let cfg = RerouteConfig {
-            probe_ports: Vec::new(),
+        let probe = ProbeConfig {
+            ports: Vec::new(),
             ..Default::default()
         };
-        assert!(Detector::new(&cfg, None, None).is_err());
+        assert!(Detector::new(&CandidatesConfig::default(), &probe, None, None).is_err());
     }
 
     #[tokio::test]
     async fn budget_bounds_the_wait() {
-        let cfg = RerouteConfig {
-            candidate_ranges: vec!["192.0.2.0/24".into()],
-            probe_budget_ms: 50,
+        let candidates = CandidatesConfig {
+            ranges: vec!["192.0.2.0/24".into()],
             ..Default::default()
         };
-        let d = Arc::new(Detector::new(&cfg, None, None).unwrap());
+        let probe = ProbeConfig {
+            budget: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let d = Arc::new(Detector::new(&candidates, &probe, None, None).unwrap());
         let t = Instant::now();
         // TEST-NET-1 is never routed: the connection times out or fails, never succeeds.
         assert_eq!(d.check(Ipv4Addr::new(192, 0, 2, 1)).await, Verdict::Blocked);
@@ -460,13 +465,16 @@ mod tests {
         proxy: Option<Arc<Proxy>>,
     ) -> (Arc<Detector>, tokio::net::TcpListener) {
         let (base, listener) = loopback_detector().await;
-        let cfg = RerouteConfig {
-            candidate_ranges: vec!["127.0.0.0/8".into()],
-            probe_ports: base.ports.clone(),
+        let candidates = CandidatesConfig {
+            ranges: vec!["127.0.0.0/8".into()],
+            ..Default::default()
+        };
+        let probe = ProbeConfig {
+            ports: base.ports.clone(),
             ..Default::default()
         };
         (
-            Arc::new(Detector::new(&cfg, feed, proxy).unwrap()),
+            Arc::new(Detector::new(&candidates, &probe, feed, proxy).unwrap()),
             listener,
         )
     }
@@ -571,8 +579,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_most_specific_range_gives_the_substitute() {
-        let cfg = RerouteConfig {
-            candidate_ranges: vec![
+        let candidates = CandidatesConfig {
+            ranges: vec![
                 CandidateRange::Substituted(SubstitutedRange {
                     range: "10.0.0.0/8".into(),
                     substitute: Ipv4Addr::new(192, 0, 2, 80),
@@ -581,7 +589,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let d = Detector::new(&cfg, None, None).unwrap();
+        let d = Detector::new(&candidates, &ProbeConfig::default(), None, None).unwrap();
         assert!(d.is_candidate(Ipv4Addr::new(10, 1, 0, 1)));
         assert_eq!(
             d.substitute(Ipv4Addr::new(10, 2, 0, 1)),

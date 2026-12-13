@@ -73,7 +73,7 @@ With dienes behind the existing DNS server (`<dns>` below), and `<dienes>` its o
 3. **TTLs are not stretched:** for a domain on Cloudflare, `dig @<dns> <domain>` twice, a few seconds apart, shows a
    TTL of 60 s or less that decreases; a constant or larger TTL means a forced minimum TTL or optimistic caching.
 4. **During an active block** (the feed reports it in dienes' logs): for a domain on a blocked IP,
-   `dig @<dns> <domain> A` returns `redirect_ip`; `AAAA` and `HTTPS` return no answers; and the site loads in a
+   `dig @<dns> <domain> A` returns `answer_ip`; `AAAA` and `HTTPS` return no answers; and the site loads in a
    browser. Within about a minute after the block ends, `A` returns the real addresses again.
 
 ### Standalone
@@ -85,7 +85,7 @@ if dienes goes down, the network has no DNS.
 
 | Requirement | Details |
 |---|---|
-| Dedicated LAN IP | Clients connect to it over TCP 80/443 when a domain is rerouted (`redirect_ip`). Those ports cannot be shared with another service (e.g. an ingress) |
+| Dedicated LAN IP | Clients connect to it over TCP 80/443 when a domain is rerouted (`answer_ip`). Those ports cannot be shared with another service (e.g. an ingress) |
 | Ports | UDP/TCP 53 (DNS), TCP 80/443 (forwarder) |
 | Direct Internet access through the ISP | For the DoH upstream, the feed and probing. **dienes must not run behind the VPN**: probes must see what clients see |
 | HTTP `CONNECT` proxy | Reachable from dienes, with an unblocked exit. Optional Basic authentication |
@@ -98,7 +98,7 @@ Deployment options: plain binary, container (ports published on a LAN IP, or hos
 ## Diagram
 
 ```
- ┌────────┐ DNS (direct or via the network's DNS) ┌──────────────── dienes (<redirect_ip>) ─────────────────┐
+ ┌────────┐ DNS (direct or via the network's DNS) ┌──────────────── dienes (<answer_ip>) ───────────────────┐
  │ client │ ────────────────────────────────────> │ [1] DNS front end ─> [2] Response cache                 │
  │        │                                       │        │                  │ miss                        │
  │        │                                       │        │                  v                             │
@@ -151,33 +151,33 @@ Status: ✅ implemented · ⏳ pending.
 - Replaces the upstream EDNS record (often padded over DoH) with a clean one.
 
 ### [4] Hybrid detector
-- **4a Candidates** ✅: IPv4 prefixes of the affected CDNs (`candidate_ranges`, Cloudflare's published ranges by
-  default), plus every IP listed by an IP feed, plus every IP of a name in `domains`. A name covers its subdomains and
-  matches the queried name or any CNAME target of the answer. An entry written `{ domain = "…", always = true }` is
+- **4a Candidates** ✅: IPv4 prefixes of the affected CDNs (`[candidates] ranges`, Cloudflare's published ranges
+  by default), plus every IP listed by an IP feed, plus every IP of a name in `[candidates] domains`. A name covers its
+  subdomains and matches the queried name or any CNAME target of the answer. A name in `[reroute] domains` is
   instead rerouted through the proxy without probing, like a name in a domain feed: blocks by SNI or HTTP `Host` cut
   the name while its IP stays reachable, which a TCP probe cannot see. It never takes a substitute, which the same
   block would cut. Naming a CDN's CNAME target this way reroutes every site behind it. Other IPs pass straight through at no cost. Each range
   may name a `substitute` address (see [5]); for an IP in several ranges, the most specific one counts.
-- **4b Block feeds** ✅ (optional, `[[reroute.feeds]]`): plain-text lists, one entry per line, each with a declared
-  `type`, refreshed in parallel every `feed_refresh_secs` (60 s) with conditional requests (ETag / Last-Modified). A
-  list not refreshed within `feed_max_age_secs` (10 min) is ignored on its own.
-  - `ips`: addresses or CIDR ranges. An IP listed by any of them counts as blocked without probing, and any non-empty
+- **4b Block feeds** ✅ (optional, `[feeds]`): plain-text lists, one entry per line, refreshed in parallel every
+  `refresh_interval` (60 s) with conditional requests (ETag / Last-Modified). A list not refreshed within `max_age`
+  (10 min) is ignored on its own.
+  - `blocked_ips`: addresses or CIDR ranges. An IP listed by any of them counts as blocked without probing, and any non-empty
     list means a block is active. With no IP list up to date, dienes behaves as if no feed were configured.
-  - `domains`: names, each covering its subdomains. A listed name is rerouted through the proxy without probing,
+  - `rerouted_domains`: names, each covering its subdomains. A listed name is rerouted through the proxy without probing,
     since its block may not be by IP (e.g. by SNI). These lists never signal an active block: they are usually
     permanent, and would otherwise force synchronous probes for every candidate. For the LaLiga blocks, [hayahora.futbol](https://hayahora.futbol)
   publishes `estado/blocked-<isp>.txt` (`digi`, `movistar`, `orange`, `vodafone`) and `estado/blocked-any.txt`; the
   per-ISP list is more precise, since the «any» list also holds IPs your ISP does not block.
-- **4c Probe** ✅: TCP connections to every port in `probe_ports` (`IP:443` and `IP:80`) at once, from the ISP
-  connection. The query waits at most `probe_budget_ms` (150 ms); past it the IP counts as blocked for that answer
-  while the probe goes on up to `probe_timeout_ms` (2 s) and stores the definitive verdict. Any port connects →
+- **4c Probe** ✅: TCP connections to every port in `[probe] ports` (`IP:443` and `IP:80`) at once, from the ISP
+  connection. The query waits at most `budget` (150 ms); past it the IP counts as blocked for that answer
+  while the probe goes on up to `timeout` (2 s) and stores the definitive verdict. Any port connects →
   reachable: a server may listen on only some of them, while an ISP block cuts every port of the address (a block of
   only some ports would go unnoticed). None connects (timeout/RST/error) → control probe on the same ports.
   Singleflight per IP and a concurrency limit.
   **Control through the proxy** ✅: an IP unreachable directly is tried with `CONNECT` through the proxy. Any port
   reachable there → blocked; unreachable there too → down (rerouting would not help, so the real IP is kept). Without
   a healthy proxy it counts as blocked.
-- **4d Verdict cache** ✅: IP → {reachable | blocked | down} for `reachable_ttl_secs`/`blocked_ttl_secs` (5 min).
+- **4d Verdict cache** ✅: IP → {reachable | blocked | down} for `reachable_lifetime`/`blocked_lifetime` (5 min).
   Re-probed in the background after 80 % of its lifetime. The feeds never discard them: they only decide the entries
   they list. With `[storage] path`, verdicts are also written to the database and read back at start with their
   remaining lifetime.
@@ -190,10 +190,10 @@ For each IP in an A response:
 | Not a candidate | Real IP | 0 |
 | Listed by the feed | Blocked | 0 |
 | Cached verdict | Apply it | 0 |
-| Unknown candidate (from a range or of a name in `domains`), whatever the feed's status | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
+| Unknown candidate (from a range or of a name in `[candidates] domains`), whatever the feed's status | Synchronous probe within budget | ~RTT if OK; the budget if blocked (only the first time per IP) |
 
-Only `blocked` IPs are acted on; `reachable` and `down` ones are kept. A name listed by a domain feed or marked
-`always` in `domains` skips this table: all its IPs count as blocked.
+Only `blocked` IPs are acted on; `reachable` and `down` ones are kept. A name listed by a domain feed or in
+`[reroute] domains` skips this table: all its IPs count as blocked.
 
 Per response:
 - Any answer holding candidate IPs is cached and served with a TTL of at most `answer_ttl` (60 s), so decisions are
@@ -204,24 +204,24 @@ Per response:
 - All blocked, and some of their ranges have a substitute → the substitutes are probed like any IP (synchronously
   within the budget) and the reachable ones are returned, with TTL `answer_ttl`. No proxy and no route are involved,
   so this works with the proxy down too. Not for names listed by a domain feed, whose block may not be by IP.
-- All blocked otherwise, or no reachable substitute → return `redirect_ip` and record the domain in the route table
+- All blocked otherwise, or no reachable substitute → return `answer_ip` and record the domain in the route table
   [6].
 - Rerouted or substituted domains: **AAAA → NODATA**; **HTTPS/SVCB (types 65/64) → NODATA** (avoids `ipv4hint`/`ipv6hint` and ECH).
   These queries are resolved together with the A record of the same name and follow its decision, so the order in
   which a browser sends them does not matter.
-- Rerouting is disabled while `redirect_ip` is unset: no probes, answers pass untouched.
+- Rerouting is disabled while `answer_ip` is unset: no probes, answers pass untouched.
 - Proxy unhealthy → do not reroute (real IPs are returned). DNS never fails because of the proxy. Health is checked
-  at startup and then every `health_interval_secs` (30 s) with a `CONNECT` to `health_target`.
+  at startup and then every `[proxy] health_interval` (30 s) with a `CONNECT` to `health_target`.
 
 ### [6] Route table ✅
-- `domain → real IPs`, in memory, kept for `route_ttl_secs` (10 min) after the last rerouted answer, since clients and
+- `domain → real IPs`, in memory, kept for `route_lifetime` (10 min) after the last rerouted answer, since clients and
   any DNS in front may keep the answer cached for a while.
 - It is both the **allow list** of the forwarder and the connection **target**: the forwarder never re-resolves the
   domain and never acts as an open proxy.
 
 ### [7] SNI/Host forwarder ✅
 - :443 → read only the ClientHello and extract the SNI, also when it spans several TLS records or reads; :80 → the
-  `Host` header. Reads are bounded in size (32 KiB) and time (`handshake_timeout_ms`).
+  `Host` header. Reads are bounded in size (32 KiB) and time (`handshake_timeout`).
 - Domain not in [6] → close.
 - `CONNECT real_IP:port` to the proxy (with `Proxy-Authorization: Basic` when credentials are set), trying the next
   real IP if one fails; then replay the bytes already read and copy in both directions.
@@ -231,7 +231,7 @@ Per response:
   it) so the fallback is immediate.
 
 ### [8] Observability ✅
-- Prometheus text format on `[metrics] listen` (`0.0.0.0:9153`), from process-wide atomic counters (cheap enough for
+- Prometheus text format on `[http] listen` (`0.0.0.0:9153`), from process-wide atomic counters (cheap enough for
   the hot path) and a small built-in HTTP server:
   - `dienes_dns_queries_total{transport,path}` and the `dienes_dns_duration_seconds{path}` histogram, with `path` one
     of `cache`, `resolved`, `stale`, `failed`, `local`;
@@ -247,7 +247,7 @@ Per response:
 - Structured logs; queries are not logged by default.
 
 #### Web administration ✅
-Optional (`[admin] enabled`), on the same listener: a single-page app (Vue, naive-ui, ECharts; in English and Spanish,
+Optional (`[web] enabled`), on the same listener: a single-page app (Vue, naive-ui, ECharts; in English and Spanish,
 following the browser's language until one is picked) built from `web/` and embedded in the binary, and a JSON API
 under `/api/`. Everything but the login needs a session: a random token in an
 `HttpOnly`, `SameSite=Strict` cookie, created by logging in with `DIENES_ADMIN_USERNAME` and `DIENES_ADMIN_PASSWORD`
@@ -257,17 +257,17 @@ page cannot send without a CORS preflight. `/metrics`, `/healthz` and `/readyz` 
 Nothing it shows costs the DNS path anything it has to wait for:
 - **Time series:** every 10 s a background task snapshots the counters above and adds the differences to three
   in-memory series: 10 s steps for an hour, 1 min for a day and 1 h for 30 days.
-- **Query log** (`[admin] query_log`, off by default: queries are private): each answer, the fast path included,
+- **Query log** (`[web] query_log`, off by default: queries are private): each answer, the fast path included,
   pushes a fixed-size event (question, client, path, the policy's decision and its cause, upstream and its time,
   up to four answer addresses) into a bounded queue with `try_send`: no waiting and no allocation, and when the queue
-  is full the event is dropped and counted. A background task keeps the last `query_log_size` queries and counts
+  is full the event is dropped and counted. A background task keeps the last `query_log_capacity` queries and counts
   names, changed names, clients and types in 10-minute buckets for the top lists (24 h, at most 2 000 names per
   bucket). Measured: a cache hit takes +0.2 µs with it on (~0.3 µs → ~0.5 µs inside dienes).
 - **Decision and cause:** the policy stores in each cache entry what it did and how the deciding verdicts were
   reached (a domain feed, an IP feed, a probe within the budget, a probe past it, or a cached verdict), so a cache hit
   reports them by copying a few bytes.
 - **Connections:** the forwarder records open tunnels and, once closed or rejected (no name, domain not rerouted,
-  proxy failure, connection limit), the last `connection_log_size` of them.
+  proxy failure, connection limit), the last `connection_log_capacity` of them.
 - **State:** the route table, the cached verdicts, each feed list (freshness, entries, last error) and the proxy
   are read when a page asks for them.
 - **Configuration:** the file, edited as text and applied by a reload (see [Reloading](#reloading-)).
@@ -279,9 +279,9 @@ the query log, the forwarded connections and the probe verdicts across restarts.
   that applies them in one transaction per batch, in WAL mode with `synchronous = NORMAL`: a crash loses at most the
   last batches. Every series point is upserted after each 10 s sample.
 - **Reads** go through a second, read-only connection. With the database, the query log page reads from it (no
-  copy in memory, `query_log_size` does not apply); the series, the top lists (rebuilt from the last 24 h of
-  queries), the last `connection_log_size` connections and the verdicts are read back at start.
-- **Retention:** every hour, queries and connections older than `retention_days` (15) are deleted, as are expired
+  copy in memory, `query_log_capacity` does not apply); the series, the top lists (rebuilt from the last 24 h of
+  queries), the last `connection_log_capacity` connections and the verdicts are read back at start.
+- **Retention:** every hour, queries and connections older than `retention` (15 days) are deleted, as are expired
   verdicts and series points beyond their range.
 - **Backup:** `GET /api/backup` streams a compacted copy (`VACUUM INTO` a temporary file next to the database).
   `POST /api/backup` takes an `application/octet-stream` body (a type a cross-site page cannot send without a
@@ -292,10 +292,12 @@ the query log, the forwarded connections and the probe verdicts across restarts.
 ## Configuration
 
 A TOML file (`--config PATH` or the `DIENES_CONFIG` variable); every field has a default. See
-[`config.example.toml`](../config.example.toml). Block feeds are `[[reroute.feeds]]` entries with a `url` and a
-`type` (`ips` or `domains`); the `[feed]` section of versions before 0.2.0 is rejected. Proxy credentials are read
-from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`, never from the file. Setting `reroute.redirect_ip` without
-`forwarder.proxy` is a startup error.
+[`config.example.toml`](../config.example.toml). Sections follow a query's path: `[dns]`, `[upstream]`, `[cache]`,
+`[candidates]`, `[probe]`, `[feeds]`, `[reroute]`, `[forwarder]`, `[proxy]`, `[http]`, `[web]` and `[storage]`.
+Durations are written with a unit (`"150ms"`, `"2s"`, `"5m"`, `"1d"`); `*_ttl` options are DNS TTLs in whole
+seconds and `*_lifetime` how long dienes keeps something. The layout of versions before 0.9.0 is rejected (see the
+README for the mapping). Proxy credentials are read from `DIENES_PROXY_USERNAME` and `DIENES_PROXY_PASSWORD`, never
+from the file. Setting `reroute.answer_ip` without `proxy.address` is a startup error.
 
 ### Reloading ✅
 dienes checks the file every 2 s (and at once when the web UI writes it). When it holds a valid configuration other
