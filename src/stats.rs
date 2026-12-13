@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -343,8 +343,10 @@ pub struct Overview {
     pub tops: Option<Tops>,
 }
 
+/// When the first configuration started: a reload builds new `Stats` but the process goes on.
+static STARTED: OnceLock<SystemTime> = OnceLock::new();
+
 pub struct Stats {
-    started: SystemTime,
     upstreams: Vec<Arc<str>>,
     query_log: Option<Mutex<QueryLog>>,
     series: Mutex<[Series; 3]>,
@@ -355,8 +357,8 @@ pub struct Stats {
 impl Stats {
     /// `query_log_size`: queries kept for the query log; 0 disables it and the top lists.
     pub fn new(upstreams: Vec<String>, query_log_size: usize, connection_log_size: usize) -> Self {
+        STARTED.get_or_init(SystemTime::now);
         Self {
-            started: SystemTime::now(),
             upstreams: upstreams.into_iter().map(Arc::from).collect(),
             query_log: (query_log_size > 0).then(|| {
                 Mutex::new(QueryLog {
@@ -431,7 +433,10 @@ impl Stats {
     }
 
     pub fn uptime(&self) -> Duration {
-        self.started.elapsed().unwrap_or_default()
+        STARTED
+            .get()
+            .and_then(|t| t.elapsed().ok())
+            .unwrap_or_default()
     }
 
     pub fn query_log_enabled(&self) -> bool {
