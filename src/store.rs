@@ -101,7 +101,19 @@ pub struct Store {
     path: PathBuf,
     retention: Duration,
     writes: SyncSender<Write>,
+    writer: Option<std::thread::JoinHandle<()>>,
     reader: Mutex<Connection>,
+}
+
+impl Drop for Store {
+    /// Writes what is queued before returning, so the next configuration opens a database
+    /// nobody else is writing to.
+    fn drop(&mut self) {
+        drop(std::mem::replace(&mut self.writes, mpsc::sync_channel(0).0));
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
 }
 
 impl Store {
@@ -115,13 +127,14 @@ impl Store {
         )?;
         reader.busy_timeout(Duration::from_secs(5))?;
         let (writes, rx) = mpsc::sync_channel(QUEUE);
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("dienes-store".into())
             .spawn(move || write_loop(writer, rx, retention))?;
         Ok(Arc::new(Self {
             path: path.to_owned(),
             retention,
             writes,
+            writer: Some(writer),
             reader: Mutex::new(reader),
         }))
     }
@@ -747,6 +760,22 @@ mod tests {
         assert_eq!(by_client.items[0].name.as_ref(), "c.example");
         assert_eq!(store.last_ids().unwrap(), (3, 0));
         assert_eq!(store.queries_since(now).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn dropping_the_store_writes_what_is_queued() {
+        let db = TestDb::new();
+        let store = db.open();
+        store.add_queries(vec![record(1, now_ms(), "queued.example", "kept")]);
+        drop(store);
+        let reopened = db.open();
+        let names: Vec<_> = reopened
+            .queries_since(0)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, [Box::from("queued.example")]);
     }
 
     #[test]

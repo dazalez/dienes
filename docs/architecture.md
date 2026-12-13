@@ -182,10 +182,13 @@ query log, the forwarded connections and the probe verdicts across restarts. It 
 
 ### Reloading ✅
 dienes checks the configuration file every 2 s, and at once when the web UI writes it. When it holds a valid
-configuration other than the running one, every task stops, its sockets are released and every component is built
-again from the new file, in the same process. What must outlive a reload (the file watcher and the login sessions) is
-kept apart. A socket still held by a query being answered delays the new bind, retried for up to 5 s; if the new
-configuration cannot start, the previous one is started again and the error is kept for the web UI.
+configuration other than the running one, every component is built again from the new file, in the same process.
+Each configuration runs on a Tokio runtime of its own, dropped before the next one starts: every task it started
+stops (queries being answered, open tunnels, probes, requests to the web UI), its sockets are released, and only work
+that cannot be cancelled, such as a backup being written, is waited for. The SQLite writer finishes its queue before
+the next configuration opens the database. What must outlive a reload (the file watcher and the login sessions) is
+kept apart. If the new configuration cannot start, the previous one is started again and the error is kept for the
+web UI.
 
 `POST /api/config/validate` checks a text and `POST /api/config` writes it, refused when it is not a valid
 configuration. The file is rewritten in place, since a bind-mounted file cannot be replaced by a rename; the watcher
