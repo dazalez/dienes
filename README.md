@@ -116,21 +116,27 @@ clients ──DNS──> AdGuard Home / Pi-hole / … ──DNS──> dienes �
 ```
 
 You keep its filtering, per-client statistics and DHCP; if dienes goes down, your DNS uses its fallback and the
-network keeps resolving, only rerouting is lost. Its cache hits never reach dienes, and misses add one LAN hop.
+network keeps resolving, only rerouting is lost. Each query it does not answer itself adds one LAN hop.
 
-Required settings on that server (names are AdGuard Home's, `upstream_dns`, `upstream_mode`, `fallback_dns`,
-`cache_optimistic` and `cache_ttl_min` in its YAML; Pi-hole and similar have equivalents):
+Settings on that server (names are AdGuard Home's, `upstream_dns`, `upstream_mode`, `fallback_dns`,
+`upstream_timeout`, `cache_enabled`, `cache_optimistic`, `cache_ttl_min`, `enable_dnssec` and
+`edns_client_subnet.enabled` in its YAML; Pi-hole and similar have equivalents):
 
 | Setting | Value | Why |
 |---|---|---|
 | Upstream | dienes **only** (plain DNS, port 53) | Any other upstream could win the race and bypass rerouting |
 | Upstream mode | `load_balance` (not `parallel`, not `fastest_addr`) | `parallel` adds nothing with a single upstream; `fastest_addr` makes AdGuard probe and pick among the IPs dienes returns, duplicating its decisions |
 | Fallback | Public resolvers (Cloudflare, Quad9…) | Only used when dienes does not respond |
-| Optimistic caching | **Disabled** | It serves expired answers while refreshing them: the real IP after a block has started, or dienes' IP after it has ended |
-| Minimum cache TTL | `0` (not forced) | A higher value would stretch rerouted answers past `answer_ttl` (60 s) |
+| Upstream timeout | `3s` (AdGuard's default is `10s`) | dienes answers within about 2.2 s (`[upstream] timeout` plus the probe budget); while it is down, every query waits this long before the fallback |
+| Cache | Disabled (recommended) | dienes' prefetch and serve-stale then see every query, and a name added to a domain feed or to `[reroute] domains` is rerouted at once; it costs one LAN hop per query |
+| Optimistic caching | **Disabled**, if the cache is kept | It serves expired answers while refreshing them: the real IP after a block has started, or dienes' IP after it has ended |
+| Minimum cache TTL | `0` (not forced), if the cache is kept | A higher value would stretch rerouted answers past `answer_ttl` (60 s) |
+| DNSSEC | Disabled | dienes does not ask its upstreams for DNSSEC records, and a rewritten answer could not validate anyway |
+| EDNS Client Subnet | Disabled | dienes does not pass it on to its upstreams |
 
-With those settings, a block that starts or ends reaches the clients within a minute: dienes serves the remaining TTL
-of its cached answers, so both caches expire together, and caps answers holding candidate IPs at `answer_ttl`.
+With those settings, a block that starts or ends reaches the clients within a minute: dienes caps answers holding
+candidate IPs at `answer_ttl` and serves the remaining TTL of its cached answers, so a cache kept in front expires
+together with dienes'.
 
 **Standalone:** DHCP hands out dienes as the **only** DNS server; a public secondary DNS would let clients bypass it.
 In this mode, if dienes goes down, the network has no DNS.
@@ -244,16 +250,17 @@ reverse proxy.
 
 - Only HTTP/HTTPS (80/443) is rerouted; other ports or protocols to blocked IPs keep failing.
 - IPv4 only: on IPv6 networks, AAAA answers for non-rerouted domains pass through unchecked.
-- Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes. In
-  standalone mode, dienes answers NXDOMAIN to `use-application-dns.net` so Firefox disables its built-in DoH.
+- Clients with their own DoH (Chrome secure DNS, Android private DNS, iCloud Private Relay) do not use dienes. dienes
+  answers NXDOMAIN to `use-application-dns.net` so Firefox disables its built-in DoH, also behind a DNS server in
+  front unless that server answers the name itself.
 - A blocked IP outside the candidate ranges and the IP feeds, for a name not in `[candidates] domains`,
   `[reroute] domains` or a domain feed, is never probed: its clients keep failing.
 - A probe only checks that TCP connects: a block by SNI or HTTP `Host` on a reachable IP goes unseen unless the name
   is in `[reroute] domains` or a domain feed. A block of only some ports of an address goes unseen too.
 - A substitute that accepts connections but does not serve the site (e.g. an address outside the CDN's shared
   network) is not detected: check it beforehand.
-- With a DNS server in front, a name added to a domain feed keeps its real IPs there until that server's copy expires,
-  up to the answer's full TTL: dienes can only refresh its own cache.
+- With a caching DNS server in front, a name added to a domain feed keeps its real IPs there until that server's copy
+  expires, up to the answer's full TTL: dienes can only refresh its own cache.
 - Single instance: caches, route table and, without `[storage] path`, the web UI's history and the probe verdicts
   live in process memory. The SQLite file must be used by one process at a time.
 - The block feeds may go down or change format; probing keeps working without them.
