@@ -297,7 +297,6 @@ impl Policy {
     }
 }
 
-/// Every configured domain, and those always rerouted.
 /// Names configured as candidates, rerouted ones included, and names always rerouted.
 fn domain_sets(cfg: &Config) -> Result<(Domains, Domains)> {
     let always: Vec<&str> = cfg.reroute.domains.iter().map(String::as_str).collect();
