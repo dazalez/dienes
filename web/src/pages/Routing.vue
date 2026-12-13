@@ -31,14 +31,14 @@
           <n-input v-model:value="routeSearch" clearable size="small" :placeholder="t('routing.domain')" class="search-input" />
         </template>
         <n-text depth="3" class="explain">{{ t("routing.routes_help") }}</n-text>
-        <n-data-table :columns="routeColumns" :data="routes" :pagination="{ pageSize: 20 }" size="small" :row-key="(r) => r.name" />
+        <n-data-table :columns="routeColumns" :data="routes" :pagination="{ pageSize: 20 }" size="small" :row-key="(r) => r.name" :scroll-x="640" />
       </n-card>
 
       <n-card size="small">
         <template #header>
           {{ t("routing.open") }} <n-text depth="3">· {{ data.connections.active.length }}</n-text>
         </template>
-        <n-data-table :columns="activeColumns" :data="data.connections.active" size="small" :row-key="(r) => r.id" />
+        <n-data-table :columns="activeColumns" :data="data.connections.active" size="small" :row-key="(r) => r.id" :scroll-x="900" />
       </n-card>
 
       <n-card size="small" :title="t('routing.recent')">
@@ -81,8 +81,8 @@ const col = (key) => t(`routing.columns.${key}`)
 const tag = (type, text) => h(NTag, { type, size: "small", round: true, bordered: false }, () => text)
 
 const routeColumns = computed(() => [
-  { title: col("domain"), key: "name", render: (r) => mono(r.name) },
-  { title: col("addresses"), key: "addresses", render: (r) => mono(r.addresses.join(", ")) },
+  { title: col("domain"), key: "name", minWidth: 200, render: (r) => mono(r.name) },
+  { title: col("addresses"), key: "addresses", minWidth: 200, render: (r) => mono(r.addresses.join(", ")) },
   { title: col("expires"), key: "expires_in_secs", width: 140, render: (r) => duration(r.expires_in_secs) }
 ])
 

@@ -9,6 +9,7 @@ export default {
     theme: "Theme",
     themes: { light: "Light", dark: "Dark", auto: "System" },
     language: "Language",
+    menu: "Menu",
     logout: "Log out {user}"
   },
   login: {

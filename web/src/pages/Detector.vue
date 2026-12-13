@@ -50,7 +50,7 @@
 
       <n-card size="small" :title="t('detector.feeds')">
         <n-empty v-if="!data.feeds.length" :description="t('detector.no_feeds')" size="small" />
-        <n-data-table v-else :columns="feedColumns" :data="data.feeds" size="small" :row-key="(f) => f.url" />
+        <n-data-table v-else :columns="feedColumns" :data="data.feeds" size="small" :row-key="(f) => f.url" :scroll-x="900" />
       </n-card>
 
       <n-card size="small">
@@ -64,7 +64,7 @@
             <n-input v-model:value="ipSearch" clearable size="small" :placeholder="t('detector.address')" class="search-input" />
           </div>
         </template>
-        <n-data-table :columns="verdictColumns" :data="verdicts" :pagination="{ pageSize: 20 }" size="small" :row-key="(v) => v.ip" />
+        <n-data-table :columns="verdictColumns" :data="verdicts" :pagination="{ pageSize: 20 }" size="small" :row-key="(v) => v.ip" :scroll-x="580" />
       </n-card>
     </template>
   </div>
@@ -125,7 +125,7 @@ const feedColumns = computed(() => [
 ])
 
 const verdictColumns = computed(() => [
-  { title: col("address"), key: "ip", render: (v) => h("span", { class: "mono" }, v.ip) },
+  { title: col("address"), key: "ip", minWidth: 160, render: (v) => h("span", { class: "mono" }, v.ip) },
   { title: col("verdict"), key: "verdict", width: 130, render: (v) => tag(verdictTypes[v.verdict], t(`detector.verdict.${v.verdict}`)) },
   { title: col("probed"), key: "age_secs", width: 150, render: (v) => ago(v.age_secs) },
   { title: col("expires"), key: "expires_in_secs", width: 140, render: (v) => duration(v.expires_in_secs) }

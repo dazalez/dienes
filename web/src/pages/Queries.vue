@@ -62,7 +62,7 @@
 <script setup>
 import { RefreshOutlined } from "@vicons/material"
 import { NAlert, NButton, NDataTable, NIcon, NInput, NSelect, NSwitch, NTag, NTooltip } from "naive-ui"
-import { computed, h, reactive, ref, watch } from "vue"
+import { computed, h, onBeforeUnmount, reactive, ref, watch } from "vue"
 import { api } from "@/api"
 import QueryFlow from "@/components/QueryFlow.vue"
 import { decision, decisionNames, micros, path, pathNames, qtype, qtypeOptions, rcode, time } from "@/format"
@@ -111,6 +111,13 @@ watch([search, decisionFilter, pathFilter, type], () => {
   }, 250)
 })
 
+// On a phone only the first columns fit: the queried name goes first.
+const narrowQuery = window.matchMedia("(max-width: 640px)")
+const narrow = ref(narrowQuery.matches)
+const onNarrow = (e) => (narrow.value = e.matches)
+narrowQuery.addEventListener("change", onNarrow)
+onBeforeUnmount(() => narrowQuery.removeEventListener("change", onNarrow))
+
 const decisionOptions = computed(() => decisionNames.map((value) => ({ value, label: decision(value).label })))
 const pathOptions = computed(() => pathNames.map((value) => ({ value, label: path(value).label })))
 
@@ -119,17 +126,26 @@ function tag(info) {
   return h(NTooltip, null, { trigger: () => label, default: () => info.help })
 }
 
-const columns = computed(() => [
-  { type: "expand", renderExpand: (row) => h(QueryFlow, { query: row }) },
-  { title: t("queries.columns.time"), key: "at", width: 170, render: (row) => h("span", { class: "numeric" }, time(row.at, { day: true })) },
-  { title: t("queries.columns.client"), key: "client", width: 140, render: (row) => h("span", { class: "mono" }, row.client) },
-  {
+const columns = computed(() => {
+  const name = {
     title: t("queries.columns.name"),
     key: "name",
-    minWidth: 260,
+    minWidth: narrow.value ? 200 : 260,
     ellipsis: { tooltip: true },
     render: (row) => h("span", { class: "mono" }, row.name || "–")
-  },
+  }
+  const timeAndClient = [
+    { title: t("queries.columns.time"), key: "at", width: 170, render: (row) => h("span", { class: "numeric" }, time(row.at, { day: true })) },
+    { title: t("queries.columns.client"), key: "client", width: 140, render: (row) => h("span", { class: "mono" }, row.client) }
+  ]
+  return [
+    { type: "expand", renderExpand: (row) => h(QueryFlow, { query: row }) },
+    ...(narrow.value ? [name, ...timeAndClient] : [...timeAndClient, name]),
+    ...rest.value
+  ]
+})
+
+const rest = computed(() => [
   { title: t("queries.columns.type"), key: "qtype", width: 80, render: (row) => (row.qtype ? qtype(row.qtype) : "–") },
   { title: t("queries.columns.path"), key: "path", width: 110, render: (row) => tag(path(row.path)) },
   { title: t("queries.columns.decision"), key: "decision", width: 140, render: (row) => tag(decision(row.decision)) },
@@ -159,5 +175,11 @@ const columns = computed(() => [
 }
 .filter-small {
   width: 8rem;
+}
+@media (max-width: 640px) {
+  .filter,
+  .filter-small {
+    flex: 1 1 8rem;
+  }
 }
 </style>

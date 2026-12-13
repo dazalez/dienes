@@ -74,3 +74,34 @@ code,
 .chart {
   height: 260px;
 }
+
+@media (max-width: 640px) {
+  .main {
+    min-height: calc(100dvh - (64px + 16px + 16px + 1px + 64px));
+    padding: 16px;
+  }
+
+  /* A card's header extra (filters, search) would squeeze its title into a column of letters.
+     naive-ui injects its styles later: `body` makes these more specific. */
+  body .n-card > .n-card-header {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
+
+  body .n-card > .n-card-header > .n-card-header__main {
+    flex-basis: 100%;
+  }
+
+  body .n-card > .n-card-header > .n-card-header__extra {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+
+  .search-input.n-input {
+    width: 100%;
+  }
+
+  .n-card-header__extra .n-radio-group .n-radio-button {
+    padding: 0 6px;
+  }
+}

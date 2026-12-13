@@ -2,6 +2,9 @@
   <n-layout>
     <n-layout-header bordered>
       <nav class="navbar layout-container">
+        <n-button quaternary circle class="menu-toggle" :aria-label="t('nav.menu')" @click="drawer = true">
+          <template #icon><n-icon :component="MenuOutlined" /></template>
+        </n-button>
         <router-link to="/" class="brand">
           <img src="/favicon.svg" alt="" class="logo" />
           <span>dienes</span>
@@ -27,6 +30,11 @@
         </div>
       </nav>
     </n-layout-header>
+    <n-drawer v-model:show="drawer" placement="left" :width="260">
+      <n-drawer-content :title="t('nav.menu')" closable :body-content-style="{ padding: 0 }">
+        <n-menu :value="route.name" :options="menu" />
+      </n-drawer-content>
+    </n-drawer>
     <n-layout-content>
       <main class="main layout-container">
         <slot />
@@ -39,9 +47,9 @@
 </template>
 
 <script setup>
-import { BrightnessAutoOutlined, DarkModeOutlined, ExitToAppOutlined, LightModeOutlined } from "@vicons/material"
-import { NButton, NDropdown, NIcon, NLayout, NLayoutContent, NLayoutHeader, NMenu, NText, NTooltip } from "naive-ui"
-import { computed, h } from "vue"
+import { BrightnessAutoOutlined, DarkModeOutlined, ExitToAppOutlined, LightModeOutlined, MenuOutlined } from "@vicons/material"
+import { NButton, NDrawer, NDrawerContent, NDropdown, NIcon, NLayout, NLayoutContent, NLayoutHeader, NMenu, NText, NTooltip } from "naive-ui"
+import { computed, h, ref, watch } from "vue"
 import { RouterLink, useRoute, useRouter } from "vue-router"
 import LanguageSelect from "@/components/LanguageSelect.vue"
 import { t } from "@/i18n"
@@ -52,6 +60,8 @@ const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const themeStore = useThemeStore()
+const drawer = ref(false)
+watch(() => route.name, () => (drawer.value = false))
 
 const link = (name) => ({
   key: name,
@@ -88,7 +98,8 @@ async function logout() {
 .logo {
   height: 32px;
 }
-.menu {
+/* n-menu's root does not get the scoped attribute. */
+.navbar :deep(.menu) {
   flex: 1;
   min-width: 0;
 }
@@ -96,6 +107,24 @@ async function logout() {
   display: flex;
   align-items: center;
   gap: 0.25rem;
+}
+.menu-toggle {
+  display: none;
+}
+@media (max-width: 640px) {
+  .navbar {
+    padding: 0 16px;
+    gap: 0.5rem;
+  }
+  .menu-toggle {
+    display: inline-flex;
+  }
+  .navbar :deep(.menu) {
+    display: none;
+  }
+  .actions {
+    margin-left: auto;
+  }
 }
 .footer {
   height: 64px;

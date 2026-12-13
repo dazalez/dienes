@@ -86,8 +86,11 @@ const steps = computed(() => {
 </script>
 
 <style scoped>
+/* Sticky, and no wider than the screen: the expanded row spans the whole scrolled table. */
 .flow {
+  position: sticky;
+  left: 0;
   padding: 0.5rem 1rem;
-  max-width: 900px;
+  max-width: min(900px, calc(100vw - 6rem));
 }
 </style>
