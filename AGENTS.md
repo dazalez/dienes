@@ -42,6 +42,7 @@ This is a **public, self-contained** project that anyone can run in their homela
 | `tests/e2e.rs` | End-to-end tests against the real server |
 | `config.example.toml` | Every option with its default value |
 | `Dockerfile`, `deploy/` | Container image and deployment examples (Docker Compose, Kubernetes) |
+| `.github/workflows/` | CI, and the release that publishes the image |
 
 ## Commands
 
@@ -102,8 +103,12 @@ Run `cargo test -- --ignored` when touching resolution, caching, upstreams or th
 ### Git
 - The main branch is `main`.
 - Commit messages start with a lowercase verb (`add …`, `fix …`, `update …`).
-- A version bump changes `version` in `Cargo.toml` and `Cargo.lock` and the image tag in `deploy/kubernetes.yaml`, in
-  one commit (`bump version to X.Y.Z`).
+- A version bump changes `version` in `Cargo.toml` and `Cargo.lock` and the image tag in `deploy/kubernetes.yaml` and
+  `deploy/docker-compose.yml`, in one commit (`bump version to X.Y.Z`).
+- Pushing the tag `vX.Y.Z` on that commit runs `.github/workflows/release.yml`: it checks the tag against
+  `Cargo.toml`, publishes the image `ghcr.io/dazalez/dienes` (amd64 and arm64) and creates the GitHub release.
+- `.github/workflows/ci.yml` runs fmt, clippy, the offline tests and the web UI build on every push to `main` and every
+  pull request.
 
 ### Documentation
 Each fact lives in one place; link to it instead of repeating it:

@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
 
   dienes:
-    build: ..
+    image: ghcr.io/dazalez/dienes:0.9.0 # or `build: ..` to build it from this repository
     depends_on:
       - gluetun
     ports:

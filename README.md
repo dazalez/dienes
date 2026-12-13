@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/dazalez/dienes/actions/workflows/ci.yml"><img src="https://github.com/dazalez/dienes/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-12807a" alt="License: MIT"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.89%2B-12807a?logo=rust&logoColor=white" alt="Rust 1.89+"></a>
   <a href="#roadmap"><img src="https://img.shields.io/badge/Status-early_but_functional-e0a100" alt="Status: early but functional"></a>
@@ -89,8 +90,10 @@ Log verbosity is controlled with `RUST_LOG` (default `info`). DNS queries are ne
 
 ## Deploy
 
-- **Container image:** `docker build -t dienes .` builds a minimal non-root image (distroless, UID 65532, with root
-  certificates and the web UI built in). It reads `/etc/dienes/config.toml`. Binding ports below 1024 as non-root
+- **Container image:** `ghcr.io/dazalez/dienes` for `linux/amd64` and `linux/arm64`, tagged `X.Y.Z`, `X.Y` and
+  `latest` for each [release](https://github.com/dazalez/dienes/releases); `docker build -t dienes .` builds the same
+  image locally. It is a minimal non-root image (distroless, UID 65532, with root certificates and the web UI built
+  in) that reads `/etc/dienes/config.toml`. Binding ports below 1024 as non-root
   needs the `net.ipv4.ip_unprivileged_port_start=0` sysctl, which both examples below set.
 - **Docker Compose next to gluetun:** [`deploy/docker-compose.yml`](deploy/docker-compose.yml) with
   [`deploy/config.toml`](deploy/config.toml). The ports are published on a dedicated LAN IP; `config.toml` is
