@@ -211,7 +211,7 @@ const statusItems = computed(() => {
   const proxy = !s.rerouting
     ? { value: st("rerouting_off"), tag: "default" }
     : !s.proxy?.checked
-      ? { value: st("checking"), tag: "default" }
+      ? { value: st("checking"), tag: "info" }
       : s.proxy.healthy
         ? { value: st("healthy"), tag: "success" }
         : { value: st("unhealthy"), tag: "error" }

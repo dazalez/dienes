@@ -117,7 +117,9 @@ const feedColumns = computed(() => [
     render: (f) =>
       f.fresh
         ? tag("success", t("detector.up_to_date"))
-        : tag("error", t(f.age_secs === null ? "detector.never" : "detector.out_of_date"))
+        : f.age_secs === null
+          ? tag("error", t("detector.never"))
+          : tag("warning", t("detector.out_of_date"))
   },
   { title: col("entries"), key: "entries", width: 100, render: (f) => count(f.entries) },
   { title: col("fetched"), key: "age_secs", width: 140, render: (f) => (f.age_secs === null ? "–" : ago(f.age_secs)) },

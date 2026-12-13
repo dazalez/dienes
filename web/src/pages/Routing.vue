@@ -103,10 +103,11 @@ const recentColumns = computed(() => [
     title: col("result"),
     key: "state",
     width: 240,
-    render: (c) =>
-      c.state === "rejected"
-        ? tag("warning", rejectReason(c.reason))
-        : tag("success", t("routing.closed_after", { time: duration(c.duration_ms / 1000) }))
+    render: (c) => {
+      if (c.state !== "rejected") return tag("success", t("routing.closed_after", { time: duration(c.duration_ms / 1000) }))
+      const reason = rejectReason(c.reason)
+      return tag(reason.tag, reason.label)
+    }
   },
   {
     title: col("traffic"),

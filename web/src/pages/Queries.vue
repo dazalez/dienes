@@ -68,7 +68,10 @@ import QueryFlow from "@/components/QueryFlow.vue"
 import { decision, decisionNames, micros, path, pathNames, qtype, qtypeOptions, rcode, time } from "@/format"
 import { t } from "@/i18n"
 import { usePolling } from "@/polling"
+import { useThemeStore } from "@/stores/theme"
+import { tagProps } from "@/themes"
 
+const themeStore = useThemeStore()
 const rows = ref([])
 const enabled = ref(true)
 const live = ref(true)
@@ -122,7 +125,7 @@ const decisionOptions = computed(() => decisionNames.map((value) => ({ value, la
 const pathOptions = computed(() => pathNames.map((value) => ({ value, label: path(value).label })))
 
 function tag(info) {
-  const label = h(NTag, { type: info.tag, size: "small", round: true, bordered: false }, () => info.label)
+  const label = h(NTag, { ...tagProps(info.tag, themeStore.name), size: "small", round: true }, () => info.label)
   return h(NTooltip, null, { trigger: () => label, default: () => info.help })
 }
 

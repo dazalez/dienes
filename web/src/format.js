@@ -2,16 +2,19 @@
 // current language.
 import { locale, t } from "@/i18n"
 
+// A naive-ui tag type, or "violet"/"violet-outline": seven decisions need more than its six types,
+// and "primary" is too close to "success" to tell rerouted from kept.
 const pathTags = { cache: "success", resolved: "info", stale: "warning", failed: "error", local: "default" }
 const decisionTags = {
   untouched: "default",
   kept: "success",
   filtered: "warning",
   substituted: "info",
-  rerouted: "primary",
+  rerouted: "violet",
   proxy_down: "error",
-  suppressed: "default"
+  suppressed: "violet-outline"
 }
+const rejectTags = { busy: "warning", handshake: "default", not_rerouted: "info", proxy: "error" }
 
 export const pathNames = Object.keys(pathTags)
 export const decisionNames = Object.keys(decisionTags)
@@ -35,8 +38,9 @@ export function cause(name) {
   return name && name !== "none" ? t(`causes.${name}`) : null
 }
 
+/** `{ label, tag }` of the reason the forwarder rejected a connection. */
 export function rejectReason(name) {
-  return t(`reject.${name}`)
+  return { label: t(`reject.${name}`), tag: rejectTags[name] ?? "warning" }
 }
 
 const qtypeNames = {
