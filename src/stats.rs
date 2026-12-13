@@ -218,7 +218,7 @@ impl QueryLog {
                 ..Tally::default()
             });
         }
-        let affected = !matches!(record.decision, "untouched" | "kept");
+        let affected = matches!(record.decision, "filtered" | "substituted" | "rerouted");
         if let Some(tally) = self.tallies.back_mut() {
             tally.count(record, affected);
         }
@@ -880,6 +880,9 @@ mod tests {
                 event("a.example", [10, 0, 0, 1], Decision::Untouched),
                 event("a.example", [10, 0, 0, 1], Decision::Untouched),
                 event("b.example", [10, 0, 0, 2], Decision::Rerouted),
+                event("c.example", [10, 0, 0, 3], Decision::Kept),
+                event("d.example", [10, 0, 0, 4], Decision::ProxyDown),
+                event("e.example", [10, 0, 0, 5], Decision::Suppressed),
             ]
             .into_iter(),
         );
@@ -889,7 +892,7 @@ mod tests {
         assert_eq!(tops.affected.len(), 1);
         assert_eq!(tops.affected[0].key.as_ref(), "b.example");
         assert_eq!(tops.clients[0].key, IpAddr::from([10, 0, 0, 1]));
-        assert_eq!(tops.qtypes[0].count, 3);
+        assert_eq!(tops.qtypes[0].count, 6);
     }
 
     #[tokio::test]

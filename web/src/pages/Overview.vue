@@ -173,6 +173,8 @@ import { t } from "@/i18n"
 import { usePolling } from "@/polling"
 
 const ranges = ["1h", "24h", "7d", "30d"]
+// Answers whose addresses the policy changed; the same set in the KPI, the chart and the top list.
+const changedDecisions = ["filtered", "substituted", "rerouted"]
 const rangeMs = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 }
 const range = ref(localStorage.getItem("dienes-range") ?? "24h")
 const data = ref(null)
@@ -202,7 +204,7 @@ const totals = computed(() => data.value.totals)
 const byPath = (name) => totals.value.paths[data.value.paths.indexOf(name)] ?? 0
 const decisionIndex = (name) => data.value.decisions.indexOf(name)
 const decided = (name) => totals.value.decisions[decisionIndex(name)] ?? 0
-const changed = computed(() => decided("rerouted") + decided("substituted") + decided("filtered"))
+const changed = computed(() => changedDecisions.reduce((sum, name) => sum + decided(name), 0))
 const perMinute = computed(() => {
   const { points, step_secs } = data.value
   // The last step is still running: only the time already elapsed in it counts.
@@ -235,8 +237,6 @@ const statusItems = computed(() => {
   ]
 })
 
-// Answers the policy left as they were dwarf the rest; this chart shows what it did.
-const changedDecisions = ["kept", "filtered", "substituted", "rerouted", "proxy_down", "suppressed"]
 const labelsOf = (names, info) => Object.fromEntries(names.map((name) => [name, info(name).label]))
 const colorsOf = (names, info) => names.map((name) => theme.value.tagColor(info(name).tag))
 
