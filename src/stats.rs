@@ -70,6 +70,17 @@ impl Range {
             Self::Week | Self::Month => 2,
         }
     }
+
+    /// Width (s) of the points sent for the range, a multiple of its series' step: about 50-60
+    /// points, so that bars stay wide enough to see.
+    fn point_secs(self) -> u64 {
+        match self {
+            Self::Hour => 60,
+            Self::Day => 1_800,
+            Self::Week => 3 * 3_600,
+            Self::Month => 12 * 3_600,
+        }
+    }
 }
 
 /// Counter increments, summed per time step.
@@ -334,7 +345,10 @@ pub struct Totals {
 
 #[derive(Debug, Serialize)]
 pub struct Overview {
+    /// Width of each point.
     pub step_secs: u64,
+    /// Time the series holds samples for within the range, the running step counting only up to now.
+    pub covered_secs: u64,
     pub paths: Vec<&'static str>,
     pub decisions: Vec<&'static str>,
     pub totals: Totals,
@@ -562,21 +576,34 @@ impl Stats {
     pub fn overview(&self, range: Range) -> Overview {
         let now = unix_secs(SystemTime::now());
         let from = now.saturating_sub(range.secs());
-        let (step_secs, points, totals) = {
+        let step_secs = range.point_secs();
+        let (points, covered_secs, totals) = {
             let series = self.series.lock().unwrap();
             let series = &series[range.series()];
             let mut sum = Counters::default();
-            let points: Vec<Point> = series
-                .since(from)
-                .map(|(t, c)| {
-                    sum.add(c);
-                    point(*t, c)
-                })
-                .collect();
-            (series.step, points, totals(&sum))
+            let mut samples = 0;
+            let mut last = 0;
+            let mut buckets: Vec<(u64, Counters)> = Vec::new();
+            for (t, c) in series.since(from) {
+                sum.add(c);
+                samples += 1;
+                last = *t;
+                let start = t - t % step_secs;
+                match buckets.last_mut() {
+                    Some((b, acc)) if *b == start => acc.add(c),
+                    _ => buckets.push((start, *c)),
+                }
+            }
+            let covered = match samples {
+                0 => 0,
+                n => (n - 1) * series.step + now.saturating_sub(last).min(series.step),
+            };
+            let points = buckets.iter().map(|(t, c)| point(*t, c)).collect();
+            (points, covered, totals(&sum))
         };
         Overview {
             step_secs,
+            covered_secs,
             paths: PATHS.iter().map(|(_, name)| *name).collect(),
             decisions: Decision::ALL.iter().map(|d| d.name()).collect(),
             totals,
@@ -931,13 +958,16 @@ mod tests {
         s.record_counters(now - 10, &delta);
         s.record_counters(now, &delta);
         let hour = s.overview(Range::Hour);
-        assert_eq!(hour.step_secs, 10);
-        assert_eq!(hour.points.len(), 3);
+        assert_eq!(hour.step_secs, 60);
+        assert!(hour.points.len() <= 2, "10 s steps summed per minute");
+        assert!(hour.points.iter().all(|p| p.t % 60 == 0));
+        assert_eq!(hour.points.iter().map(|p| p.forwarded).sum::<u64>(), 6);
+        assert_eq!(hour.covered_secs, 20 + now % 10);
         assert_eq!(hour.totals.forwarded, 6);
         assert_eq!(hour.totals.queries, 3);
         let month = s.overview(Range::Month);
         assert_eq!(month.totals.forwarded, 6);
-        assert!(month.points.len() <= 2, "hourly steps");
+        assert!(month.points.len() <= 2, "12 h points");
 
         let mut series = Series::new(10, 2);
         for t in [0, 10, 20] {
@@ -945,6 +975,23 @@ mod tests {
         }
         assert_eq!(series.points.len(), 2, "bounded");
         assert_eq!(series.points[0].0, 10);
+    }
+
+    #[test]
+    fn points_are_whole_series_steps() {
+        for range in [Range::Hour, Range::Day, Range::Week, Range::Month] {
+            let step = SERIES[range.series()].0;
+            assert_eq!(range.point_secs() % step, 0, "{range:?}");
+            let points = range.secs() / range.point_secs();
+            assert!((40..=80).contains(&points), "{range:?}: {points}");
+        }
+    }
+
+    #[test]
+    fn overview_without_samples_covers_nothing() {
+        let overview = stats(0).overview(Range::Week);
+        assert!(overview.points.is_empty());
+        assert_eq!(overview.covered_secs, 0);
     }
 
     #[test]

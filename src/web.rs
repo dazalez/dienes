@@ -649,7 +649,7 @@ mod tests {
 
         let overview = get(addr, "/api/overview?range=1h", &cookie).await;
         assert!(overview.starts_with("HTTP/1.1 200"), "{overview}");
-        assert!(overview.contains("\"step_secs\":10"));
+        assert!(overview.contains("\"step_secs\":60"));
         let status = get(addr, "/api/status", &cookie).await;
         assert!(status.contains("\"rerouting\":false"));
         assert!(status.contains("\"upstreams\":[\"a.example\"]"));

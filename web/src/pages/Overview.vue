@@ -198,8 +198,15 @@ watch(range, (value) => {
   refresh()
 })
 
-// Recomputed with every fetch, since it reads `data`.
-const span = computed(() => data.value && [Date.now() - rangeMs[range.value], Date.now()])
+// Recomputed with every fetch, since it reads `data`. Points sit at the start of their step and bars
+// are centred on them, so the axis runs from half a step before the first step to half after the last.
+const span = computed(() => {
+  if (!data.value) return null
+  const step = data.value.step_secs * 1000
+  const now = Date.now()
+  const first = Math.floor((now - rangeMs[range.value]) / step) * step
+  return [first - step / 2, Math.floor(now / step) * step + step / 2]
+})
 // Top lists are counted in 10-minute buckets, so a full range can fall short by up to one.
 const topsShort = computed(() => data.value.tops.window_secs * 1000 + 600_000 < rangeMs[range.value])
 const totals = computed(() => data.value.totals)
@@ -208,10 +215,7 @@ const decisionIndex = (name) => data.value.decisions.indexOf(name)
 const decided = (name) => totals.value.decisions[decisionIndex(name)] ?? 0
 const changed = computed(() => changedDecisions.reduce((sum, name) => sum + decided(name), 0))
 const perMinute = computed(() => {
-  const { points, step_secs } = data.value
-  // The last step is still running: only the time already elapsed in it counts.
-  const elapsed = Math.min(step_secs, Math.max(0, Date.now() / 1000 - points.at(-1)?.t))
-  const minutes = points.length ? ((points.length - 1) * step_secs + elapsed) / 60 : 0
+  const minutes = data.value.covered_secs / 60
   return minutes ? count(Math.round(totals.value.queries / minutes)) : "–"
 })
 

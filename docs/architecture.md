@@ -153,7 +153,9 @@ imports `application/octet-stream`, which a cross-site page cannot send without 
 
 Nothing it shows costs the DNS path anything it has to wait for:
 - **Time series:** every 10 s a background task snapshots the counters and adds the differences to three in-memory
-  series: 10 s steps for an hour, 1 min for a day and 1 h for 30 days.
+  series: 10 s steps for an hour, 1 min for a day and 1 h for 30 days. The overview sums those steps into 50-60
+  points per range (1 min for 1 h, 30 min for 24 h, 3 h for 7 d and 12 h for 30 d, aligned to UTC), so that bars stay
+  visible; latency quantiles come from the summed histograms.
 - **Query log** (`[web] query_log`, off by default): each answer, the fast path included, pushes a fixed-size event
   (question, client, path, decision and cause, upstream and its time, up to four answer addresses) into a bounded
   queue with `try_send`: no waiting and no allocation; when the queue is full the event is dropped and counted. A
