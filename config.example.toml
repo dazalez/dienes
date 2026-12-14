@@ -70,8 +70,9 @@ ranges = [
   "131.0.72.0/22",
 ]
 # Names whose resolved IPs are always candidates, whatever their range. Each covers its
-# subdomains, and matches the queried name or any CNAME target in the answer. Beware of naming a
-# CDN's CNAME target: every site behind it would be probed.
+# subdomains, and matches the queried name or any CNAME target in the answer. A `*` label stands
+# for exactly one label between literal ones: "abc.*.cc" covers abc.x.cc, not abc.x.y.cc. Beware of
+# naming a CDN's CNAME target: every site behind it would be probed.
 domains = []
 
 [probe]
@@ -97,7 +98,7 @@ max_age = "10m"
 # network), blocked-orange.txt, blocked-vodafone.txt, or blocked-any.txt for all, e.g.
 #   blocked_ips = ["https://hayahora.futbol/estado/blocked-movistar.txt"]
 blocked_ips = []
-# Lists of names, each covering its subdomains, always rerouted through the proxy.
+# Lists of names always rerouted through the proxy, matched like [candidates] domains.
 rerouted_domains = []
 
 [reroute]

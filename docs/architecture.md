@@ -56,7 +56,9 @@ Status: ✅ implemented · ⏳ pending.
 - **4a Candidates:** IPv4 prefixes of the affected CDNs (`[candidates] ranges`, Cloudflare's published ranges by
   default), plus every IP listed by an up-to-date IP feed, plus every IP of a name in `[candidates] domains`. A name
   covers its subdomains and matches the queried name or any CNAME target of the answer, so naming a CDN's CNAME
-  target covers every site behind it. Other IPs pass straight through at no cost. Each range may name a
+  target covers every site behind it. A `*` label stands for exactly one label between literal ones (`abc.*.cc`
+  covers `abc.x.cc`, not `abc.x.y.cc`); such names are kept in a tree of labels, so a lookup costs a few steps per
+  label of the queried name whatever their number. Other IPs pass straight through at no cost. Each range may name a
   `substitute` (see [5]); for an IP in several ranges, the most specific one counts.
 - **4b Feeds** (optional, `[feeds]`): plain-text lists, one entry per line (`#` starts a comment), refreshed in
   parallel every `refresh_interval` with conditional requests (ETag / Last-Modified). A failed refresh keeps the last
