@@ -101,7 +101,7 @@ spec:
               mountPath: /data
       containers:
         - name: dienes
-          image: ghcr.io/dazalez/dienes:0.10.0
+          image: ghcr.io/dazalez/dienes:0.10.1
           args: [--config, /data/config.toml]
           # envFrom:
           #   - secretRef:
