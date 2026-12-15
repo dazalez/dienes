@@ -66,8 +66,8 @@ Status: ✅ implemented · ⏳ pending.
   - `blocked_ips`: addresses or CIDR ranges. A listed IP counts as blocked without probing, and any non-empty list
     means a block is active (`dienes_feed_status`, and the «block active» log line). With no IP list up to date,
     dienes behaves as if none were configured.
-  - `rerouted_domains`: names, each covering its subdomains, rerouted through the proxy without probing, since their
-    block may not be by IP (e.g. by SNI). They never signal an active block: such lists are usually permanent.
+  - `rerouted_domains`: names, matched like `[candidates] domains`, rerouted through the proxy without probing, since
+    their block may not be by IP (e.g. by SNI). They never signal an active block: such lists are usually permanent.
 - **4c Probe:** TCP connections to every port in `[probe] ports` at once, from the ISP connection. Any port connects
   → reachable: a server may listen on only some of them, while an ISP block cuts every port of the address. None
   connects within `timeout` (refused, reset or silent) → control probe: the same ports through the proxy with
