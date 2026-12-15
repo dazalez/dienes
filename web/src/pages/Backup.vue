@@ -26,7 +26,7 @@
         </n-gi>
       </n-grid>
 
-      <n-grid cols="1 m:2" responsive="screen" :x-gap="16" :y-gap="16">
+      <n-grid cols="1 m:3" responsive="screen" :x-gap="16" :y-gap="16">
         <n-gi>
           <n-card size="small" :title="t('backup.export')" class="action">
             <n-text depth="3">{{ t("backup.export_help") }}</n-text>
@@ -55,13 +55,24 @@
             </template>
           </n-card>
         </n-gi>
+        <n-gi>
+          <n-card size="small" :title="t('backup.prune')" class="action">
+            <n-text depth="3">{{ t("backup.prune_help") }}</n-text>
+            <template #action>
+              <n-button :loading="pruning" @click="prune">
+                <template #icon><n-icon :component="CleaningServicesOutlined" /></template>
+                {{ t("backup.prune_now") }}
+              </n-button>
+            </template>
+          </n-card>
+        </n-gi>
       </n-grid>
     </template>
   </div>
 </template>
 
 <script setup>
-import { FileDownloadOutlined, FileUploadOutlined, RefreshOutlined } from "@vicons/material"
+import { CleaningServicesOutlined, FileDownloadOutlined, FileUploadOutlined, RefreshOutlined } from "@vicons/material"
 import { NAlert, NButton, NCard, NGi, NGrid, NIcon, NPopconfirm, NText, useMessage } from "naive-ui"
 import { computed, ref } from "vue"
 import { api } from "@/api"
@@ -76,6 +87,7 @@ const picker = ref(null)
 const file = ref(null)
 const retention = (secs) => (secs % 86400 === 0 ? t("backup.retention_value", { days: secs / 86400 }) : duration(secs))
 const importing = ref(false)
+const pruning = ref(false)
 const { loading, error, refresh } = usePolling(async () => {
   status.value = await api.get("/api/status")
 }, 30_000)
@@ -107,6 +119,19 @@ async function upload() {
     message.error(t("backup.import_error", { error: e.message }))
   } finally {
     importing.value = false
+  }
+}
+
+async function prune() {
+  pruning.value = true
+  try {
+    const { size_bytes } = await api.post("/api/backup/prune", {})
+    message.success(t("backup.pruned", { size: bytes(size_bytes) }))
+    refresh()
+  } catch (e) {
+    message.error(t("backup.prune_error", { error: e.message }))
+  } finally {
+    pruning.value = false
   }
 }
 </script>

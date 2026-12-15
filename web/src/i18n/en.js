@@ -255,7 +255,12 @@ export default {
     confirm: "Replace all stored data with {file}?",
     replace: "Replace",
     imported: "Backup imported",
-    import_error: "Cannot import the backup: {error}"
+    import_error: "Cannot import the backup: {error}",
+    prune: "Prune",
+    prune_help: "Deletes now what is past the retention, without waiting for the hourly pass, and gives the free space back to the disk.",
+    prune_now: "Prune now",
+    pruned: "Database pruned: {size} on disk",
+    prune_error: "Cannot prune the database: {error}"
   },
   paths: {
     cache: { label: "Cache", help: "Answered from dienes' cache, without waiting for anything." },

@@ -255,7 +255,12 @@ export default {
     confirm: "¿Sustituir todos los datos guardados por {file}?",
     replace: "Sustituir",
     imported: "Copia importada",
-    import_error: "No se puede importar la copia: {error}"
+    import_error: "No se puede importar la copia: {error}",
+    prune: "Limpiar",
+    prune_help: "Borra ya lo que ha superado la retención, sin esperar a la pasada de cada hora, y devuelve al disco el espacio libre.",
+    prune_now: "Limpiar ahora",
+    pruned: "Base de datos limpiada: {size} en disco",
+    prune_error: "No se puede limpiar la base de datos: {error}"
   },
   paths: {
     cache: { label: "Caché", help: "Respondida desde la caché de dienes, sin esperar a nada." },

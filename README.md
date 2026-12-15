@@ -232,7 +232,8 @@ With `[web] enabled = true`, the same port also serves a web UI in English and S
   names, clients and types.
 - **Rerouting:** the route table, open tunnels and recent forwarded or rejected connections.
 - **Detector:** block feeds, proxy health and cached probe verdicts.
-- **Backup:** size of the database and buttons to export it or import a previous export (with `[storage] path`).
+- **Backup:** size of the database and buttons to export it, import a previous export or prune it at once (with
+  `[storage] path`).
 - **Configuration:** the configuration file, edited as text, validated before it is saved and applied without
   restarting.
 

@@ -122,6 +122,7 @@ impl Web {
             ("GET", "queries") => self.queries(req).await,
             ("GET", "backup") => self.export().await,
             ("POST", "backup") => self.import(req).await,
+            ("POST", "backup/prune") => self.prune(req).await,
             ("GET", "routing") => ok(self.routing()),
             ("GET", "detector") => ok(self.detector()),
             ("GET", "config") => self.config().await,
@@ -188,6 +189,26 @@ impl Web {
             Ok(Ok(())) => ok(json!({})),
             Ok(Err(e)) => error("400 Bad Request", &format!("{e:#}")),
             Err(_) => error("500 Internal Server Error", "the import failed"),
+        }
+    }
+
+    async fn prune(&self, req: &Request) -> Response {
+        let Some(store) = self.stats.store().cloned() else {
+            return error("409 Conflict", "storage is off");
+        };
+        if !req
+            .header("content-type")
+            .is_some_and(|t| t.starts_with("application/json"))
+        {
+            return error("415 Unsupported Media Type", "expected application/json");
+        }
+        match tokio::task::spawn_blocking(move || store.prune().map(|()| store.size())).await {
+            Ok(Ok(size)) => ok(json!({ "size_bytes": size })),
+            Ok(Err(e)) => {
+                warn!(error = %e, "cannot prune the database");
+                error("500 Internal Server Error", "cannot prune the database")
+            }
+            Err(_) => error("500 Internal Server Error", "cannot prune the database"),
         }
     }
 
@@ -734,6 +755,31 @@ mod tests {
                 .contains(".import-")
         });
         assert_eq!(leftovers.count(), 0, "uploads are removed");
+    }
+
+    #[tokio::test]
+    async fn the_database_is_pruned_on_demand() {
+        let db = crate::store::testutil::TestDb::new();
+        let store = db.open();
+        let stats = Stats::new(vec!["a.example".into()], 10, 10)
+            .with_store(store)
+            .unwrap();
+        let addr = serve_stats(stats).await;
+        let cookie = cookie_of(&login(addr, "admin", "correct horse").await);
+        let prune = |cookie: &str, content_type: &str| {
+            format!(
+                "POST /api/backup/prune HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\
+                 Content-Type: {content_type}\r\nContent-Length: 2\r\n\r\n"
+            )
+        };
+
+        let (head, body) = send_bytes(addr, prune(&cookie, "application/json"), b"{}").await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(String::from_utf8_lossy(&body).contains("\"size_bytes\""));
+        let (head, _) = send_bytes(addr, prune(&cookie, "text/plain"), b"{}").await;
+        assert!(head.starts_with("HTTP/1.1 415"), "{head}");
+        let (head, _) = send_bytes(addr, prune("", "application/json"), b"{}").await;
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
     }
 
     #[tokio::test]

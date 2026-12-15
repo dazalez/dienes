@@ -28,6 +28,7 @@ const PRUNE_EVERY: Duration = Duration::from_secs(3_600);
 /// Distinct names (`path`, `decision`, …) read back as `&'static str`; more come only from a
 /// tampered file and read as `unknown`.
 const MAX_NAMES: usize = 256;
+const AUTO_VACUUM_INCREMENTAL: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS queries (
@@ -93,6 +94,7 @@ enum Write {
     Points(Vec<(u64, u64, Counters)>),
     Verdict(StoredVerdict),
     Restore(PathBuf, mpsc::Sender<Result<()>>),
+    Prune(mpsc::Sender<Result<()>>),
     #[cfg(test)]
     Flush(mpsc::Sender<()>),
 }
@@ -193,9 +195,19 @@ impl Store {
     /// Replaces every row with those of the database at `path`, once it has been checked.
     pub fn import(&self, path: &Path) -> Result<()> {
         validate(path)?;
+        self.wait_for(|reply| Write::Restore(path.to_owned(), reply))
+    }
+
+    /// Deletes what is past its retention now, without waiting for the hourly pass, and gives
+    /// the space back to the file system.
+    pub fn prune(&self) -> Result<()> {
+        self.wait_for(Write::Prune)
+    }
+
+    fn wait_for(&self, write: impl FnOnce(mpsc::Sender<Result<()>>) -> Write) -> Result<()> {
         let (reply, done) = mpsc::channel();
         self.writes
-            .send(Write::Restore(path.to_owned(), reply))
+            .send(write(reply))
             .map_err(|_| anyhow!("the database is closed"))?;
         done.recv().map_err(|_| anyhow!("the database is closed"))?
     }
@@ -432,6 +444,8 @@ fn open_writer(path: &Path) -> Result<Connection> {
 
 /// Sets the pragmas and brings the schema up to date.
 fn prepare(conn: &Connection) -> Result<()> {
+    // Takes effect only before the first table is created; older files are converted below.
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // Durable at every checkpoint; a crash loses at most the last batches.
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -446,6 +460,11 @@ fn prepare(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     conn.pragma_update(None, "application_id", APPLICATION_ID)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    let auto_vacuum: i32 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if auto_vacuum != AUTO_VACUUM_INCREMENTAL {
+        debug!("rebuilding the database so that it can shrink");
+        conn.execute_batch("VACUUM")?;
+    }
     Ok(())
 }
 
@@ -497,6 +516,13 @@ fn write_loop(mut conn: Connection, rx: Receiver<Write>, retention: Duration) {
                         warn!(error = %e, "cannot write to the database");
                     }
                     let _ = reply.send(restore(&mut conn, &path));
+                }
+                Write::Prune(reply) => {
+                    if let Err(e) = apply(&mut conn, pending.drain(..)) {
+                        warn!(error = %e, "cannot write to the database");
+                    }
+                    let _ = reply.send(prune(&conn, retention));
+                    pruned = Some(Instant::now());
                 }
                 #[cfg(test)]
                 Write::Flush(reply) => {
@@ -583,7 +609,7 @@ fn apply(conn: &mut Connection, writes: impl Iterator<Item = Write>) -> Result<(
                         v.ttl.as_secs() as i64,
                     ])?;
             }
-            Write::Restore(..) => unreachable!("applied on its own"),
+            Write::Restore(..) | Write::Prune(_) => unreachable!("applied on its own"),
             #[cfg(test)]
             Write::Flush(_) => unreachable!("applied on its own"),
         }
@@ -622,6 +648,13 @@ fn prune(conn: &Connection, retention: Duration) -> Result<()> {
         "DELETE FROM series WHERE step NOT IN (?1, ?2, ?3)",
         SERIES.map(|(step, _)| step as i64),
     )?;
+    // Frees one page per step: it has to be stepped to the end.
+    conn.prepare("PRAGMA incremental_vacuum")?
+        .query([])?
+        .mapped(|_| Ok(()))
+        .collect::<rusqlite::Result<()>>()?;
+    // The freed pages leave the main file only once checkpointed; TRUNCATE also empties the log.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(())
 }
 
@@ -835,6 +868,48 @@ mod tests {
         let verdicts = store.verdicts().unwrap();
         assert_eq!(verdicts.len(), 1);
         assert_eq!(verdicts[0].verdict, Verdict::Blocked);
+    }
+
+    #[test]
+    fn pruning_on_demand_shrinks_the_file() {
+        let db = TestDb::new();
+        let store = db.open();
+        let old = now_ms() - 16 * 86_400_000;
+        let name = "a-long-name-that-takes-some-room.example";
+        store.add_queries(
+            (1..=5_000)
+                .map(|id| record(id, old, name, "kept"))
+                .collect(),
+        );
+        store.add_queries(vec![record(5_001, now_ms(), "new.example", "kept")]);
+        store.flush();
+        let full = store.size();
+
+        store.prune().unwrap();
+        assert_eq!(store.queries_since(0).unwrap().len(), 1);
+        let pruned = store.size();
+        assert!(pruned < full / 4, "{full} bytes -> {pruned} bytes");
+    }
+
+    #[test]
+    fn files_that_cannot_shrink_are_converted_at_start() {
+        let db = TestDb::new();
+        drop(db.open());
+        let auto_vacuum = || -> i32 {
+            Connection::open(db.path())
+                .unwrap()
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(auto_vacuum(), AUTO_VACUUM_INCREMENTAL);
+        Connection::open(db.path())
+            .unwrap()
+            .execute_batch("PRAGMA auto_vacuum = NONE; VACUUM")
+            .unwrap();
+        assert_eq!(auto_vacuum(), 0);
+
+        drop(db.open());
+        assert_eq!(auto_vacuum(), AUTO_VACUUM_INCREMENTAL);
     }
 
     #[test]
