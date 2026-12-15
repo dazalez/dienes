@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -438,8 +438,27 @@ fn remove_leftovers(path: &Path) {
 fn open_writer(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    keep_temporary_files_beside(&conn, path)?;
     prepare(&conn)?;
     Ok(conn)
+}
+
+/// SQLite spills `VACUUM` and large sorts to temporary files in a system directory, which a
+/// container with a read-only root lacks (`SQLITE_IOERR_GETTEMPPATH`); the database's own
+/// directory is writable. The setting is process-wide and not thread-safe: only the first open,
+/// before any other connection exists, makes it.
+fn keep_temporary_files_beside(conn: &Connection, path: &Path) -> Result<()> {
+    static SET: Mutex<bool> = Mutex::new(false);
+    let mut set = SET.lock().unwrap_or_else(PoisonError::into_inner);
+    if !*set {
+        let dir = match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        conn.pragma_update(None, "temp_store_directory", dir.to_string_lossy())?;
+        *set = true;
+    }
+    Ok(())
 }
 
 /// Sets the pragmas and brings the schema up to date.
@@ -889,6 +908,17 @@ mod tests {
         assert_eq!(store.queries_since(0).unwrap().len(), 1);
         let pruned = store.size();
         assert!(pruned < full / 4, "{full} bytes -> {pruned} bytes");
+    }
+
+    #[test]
+    fn temporary_files_go_beside_a_database() {
+        let db = TestDb::new();
+        drop(db.open());
+        let dir: String = Connection::open_in_memory()
+            .unwrap()
+            .pragma_query_value(None, "temp_store_directory", |r| r.get(0))
+            .unwrap();
+        assert!(!dir.is_empty());
     }
 
     #[test]

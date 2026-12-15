@@ -170,7 +170,9 @@ Nothing it shows costs the DNS path anything it has to wait for:
 
 #### Persistence ✅
 Optional (`[storage] path`): an embedded SQLite file (`rusqlite`, SQLite compiled in) that keeps the time series, the
-query log, the forwarded connections and the probe verdicts across restarts. It is never on the DNS path:
+query log, the forwarded connections and the probe verdicts across restarts. Its directory also takes SQLite's
+temporary files (`VACUUM`, sorts too large for memory), since a container with a read-only root may have no writable
+temporary directory. It is never on the DNS path:
 - **Writes** are queued with `try_send` to a thread that applies them in one transaction per batch, in WAL mode with
   `synchronous = NORMAL`: a crash loses at most the last batches. Dropped query batches are counted like query
   events. Every series point is upserted after each 10 s sample.
