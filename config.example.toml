@@ -153,5 +153,5 @@ connection_log_capacity = 1000
 # verdicts, across restarts; the web UI exports and imports it as a backup. Unset: everything is
 # kept in memory only. The directory must be writable.
 # path = "/data/dienes.sqlite"
-# How long logged queries and forwarded connections are kept in the file.
+# How long logged queries, forwarded connections and time series are kept in the file.
 retention = "15d"

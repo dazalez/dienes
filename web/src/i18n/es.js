@@ -244,7 +244,7 @@ export default {
     off: "Todo se guarda en memoria y se pierde al reiniciar. Configura <code>path</code> en <code>[storage]</code> para guardarlo en un archivo SQLite.",
     database: "Base de datos",
     size: "Tamaño en disco",
-    retention: "Consultas y conexiones guardadas",
+    retention: "Consultas, conexiones y estadísticas guardadas",
     retention_value: "{days} días",
     export: "Exportar",
     export_help: "Descarga una copia de toda la base de datos: registro de consultas, conexiones, series temporales y veredictos.",

@@ -202,7 +202,13 @@ impl Web {
         {
             return error("415 Unsupported Media Type", "expected application/json");
         }
-        match tokio::task::spawn_blocking(move || store.prune().map(|()| store.size())).await {
+        let stats = self.stats.clone();
+        let pruned = tokio::task::spawn_blocking(move || -> Result<u64> {
+            store.prune()?;
+            stats.reload()?;
+            Ok(store.size())
+        });
+        match pruned.await {
             Ok(Ok(size)) => ok(json!({ "size_bytes": size })),
             Ok(Err(e)) => {
                 warn!(error = %e, "cannot prune the database");

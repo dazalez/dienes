@@ -244,7 +244,7 @@ export default {
     off: "Everything is kept in memory and lost on restart. Set <code>path</code> in <code>[storage]</code> to keep it in a SQLite file.",
     database: "Database",
     size: "Size on disk",
-    retention: "Queries and connections kept",
+    retention: "Queries, connections and statistics kept",
     retention_value: "{days} days",
     export: "Export",
     export_help: "Downloads a copy of the whole database: query log, connections, time series and verdicts.",

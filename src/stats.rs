@@ -575,7 +575,11 @@ impl Stats {
 
     pub fn overview(&self, range: Range) -> Overview {
         let now = unix_secs(SystemTime::now());
-        let from = now.saturating_sub(range.secs());
+        let retention = self
+            .store
+            .as_ref()
+            .map_or(u64::MAX, |s| s.retention().as_secs());
+        let from = now.saturating_sub(range.secs().min(retention));
         let step_secs = range.point_secs();
         let (points, covered_secs, totals) = {
             let series = self.series.lock().unwrap();
@@ -1072,6 +1076,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page.items[0].id, 3, "ids continue");
+    }
+
+    #[test]
+    fn with_a_store_the_overview_stops_at_the_retention() {
+        let db = crate::store::testutil::TestDb::new();
+        let s = stats(0).with_store(db.open()).unwrap();
+        let now = unix_secs(SystemTime::now());
+        let delta = Counters {
+            forwarded: 1,
+            ..Counters::default()
+        };
+        s.record_counters(now - 20 * 86_400, &delta);
+        s.record_counters(now, &delta);
+        assert_eq!(s.overview(Range::Month).totals.forwarded, 1);
     }
 
     #[tokio::test]

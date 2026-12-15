@@ -241,8 +241,9 @@ The query log and the top lists need `[web] query_log = true`: DNS queries are p
 default. Recording them adds about 0.2 µs to a cache hit.
 
 Everything lives in memory unless `[storage] path` names a SQLite file: then the time series, the query log, the
-forwarded connections and the probe verdicts survive restarts, and queries and connections are kept for `retention`
-(15 days by default). Expect about 150 bytes per logged query on disk (20 000 queries a day for 15 days: ~45 MB).
+forwarded connections and the probe verdicts survive restarts, and queries, connections and time series are kept for
+`retention` (15 days by default). Expect about 150 bytes per logged query on disk (20 000 queries a day for 15 days:
+~45 MB).
 
 The login cookie is not marked `Secure`, since dienes serves plain HTTP: keep the port on your LAN or behind an HTTPS
 reverse proxy.

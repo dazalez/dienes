@@ -179,10 +179,12 @@ temporary directory. It is never on the DNS path:
 - **Reads** go through a second, read-only connection. With the database, the query log page reads from it (no copy
   in memory, `query_log_capacity` does not apply); the series, the top lists (rebuilt from the last 24 h of queries),
   the last `connection_log_capacity` connections and the verdicts are read back at start.
-- **Retention:** every hour, queries and connections older than `retention` are deleted, as are expired verdicts and
-  series points beyond their range. The file is in `auto_vacuum = INCREMENTAL` mode (older files are rebuilt once
-  with `VACUUM` when opened): each pass ends with `incremental_vacuum` and a `TRUNCATE` checkpoint, so the freed
-  pages and the write-ahead log go back to the disk. `POST /api/backup/prune` (JSON body) runs the same pass at once.
+- **Retention:** every hour, queries, connections and series points older than `retention` are deleted, as are
+  expired verdicts and series points beyond their range; the overview and the top lists never reach further back
+  than `retention` either. The file is in `auto_vacuum = INCREMENTAL` mode (older files are rebuilt once with
+  `VACUUM` when opened): each pass ends with `incremental_vacuum` and a `TRUNCATE` checkpoint, so the freed pages and
+  the write-ahead log go back to the disk. `POST /api/backup/prune` (JSON body) runs the same pass at once and reloads
+  what the UI holds in memory.
 - **Backup:** `GET /api/backup` streams a compacted copy (`VACUUM INTO` a temporary file next to the database).
   `POST /api/backup` writes the upload to disk only for a logged-in session; it must be a dienes database
   (`application_id`) of a schema version this binary reads and pass `quick_check`. Its contents then replace the

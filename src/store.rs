@@ -658,9 +658,10 @@ fn prune(conn: &Connection, retention: Duration) -> Result<()> {
     )?;
     let now_secs = now_ms / 1000;
     for (step, capacity) in SERIES {
+        let window = now_secs - (step * capacity as u64) as i64;
         conn.execute(
             "DELETE FROM series WHERE step = ?1 AND t < ?2",
-            params![step as i64, now_secs - (step * capacity as u64) as i64],
+            params![step as i64, window.max(horizon / 1000)],
         )?;
     }
     conn.execute(
@@ -908,6 +909,24 @@ mod tests {
         assert_eq!(store.queries_since(0).unwrap().len(), 1);
         let pruned = store.size();
         assert!(pruned < full / 4, "{full} bytes -> {pruned} bytes");
+    }
+
+    #[test]
+    fn series_points_past_the_retention_are_pruned() {
+        let db = TestDb::new();
+        let store = db.open();
+        let hour = |ms: u64| ms / 1000 / 3_600 * 3_600;
+        let now = now_ms();
+        let old = now - 16 * 86_400_000;
+        store.save_points(vec![
+            (3_600, hour(old), Counters::default()),
+            (3_600, hour(now), Counters::default()),
+        ]);
+        store.flush();
+
+        store.prune().unwrap();
+        let times: Vec<_> = store.points().unwrap().iter().map(|p| p.1).collect();
+        assert_eq!(times, [hour(now)]);
     }
 
     #[test]
